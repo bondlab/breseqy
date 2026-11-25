@@ -21,10 +21,10 @@ from breseqy import __version__
 from breseqy.app.options_form import build_forms
 from breseqy.app.widgets import FileList, FolderPicker
 from breseqy.engine.inputs import INFO, preflight
-from breseqy.engine.locate import Engine, EngineNotFound, find_engine
+from breseqy.engine.locate import Engine, EngineNeedsSetup, EngineNotFound, find_engine, install_engine
 from breseqy.engine.runner import BreseqRun, RunConfig
 from breseqy.engine.schema import load_schema
-from breseqy.app.report_worker import start_report
+from breseqy.app.report_worker import run_in_thread, start_report
 from breseqy.report.reference import find_run_reference
 
 REF_FILTER = "Reference genomes (*.gbk *.gb *.gbff *.genbank *.gff *.gff3 *.fasta *.fa *.fna);;All files (*)"
@@ -205,16 +205,97 @@ class MainWindow(QMainWindow):
         if engine is None:
             self.engine_label.setText("breseq engine: missing")
             self.run_btn.setEnabled(False)
-            self._append(engine_error)
+            if engine_error:
+                self._append(engine_error)
         else:
-            self.engine_label.setText("Checking breseq engine…")
-            self._probe = _VersionProbe()
-            self._probe.done.connect(self._show_versions)
-            self._probe.start(engine)
+            self.set_engine(engine)
 
         self._restore_last_options()
         self._toggle_advanced(False)
         self._update_command()
+
+    def set_engine(self, engine: Engine) -> None:
+        self.engine = engine
+        self.run_btn.setEnabled(True)
+        self.engine_label.setText("Checking breseq engine…")
+        self._probe = _VersionProbe()
+        self._probe.done.connect(self._show_versions)
+        self._probe.start(engine)
+        self._update_command()
+
+    def setup_engine(self, need: EngineNeedsSetup) -> None:
+        """First launch: unpack the bundled engine with a progress bar."""
+        self.run_btn.setEnabled(False)
+        self.menuBar().setEnabled(False)
+        self.engine_label.setText("Setting up breseq…")
+        self.stage.setText("First launch: setting up breseq, bowtie2 and R (one time, under a minute)…")
+        self.progress.setRange(0, 0)
+
+        def prog(msg, i, n):
+            if n:
+                self.progress.setRange(0, n)
+                self.progress.setValue(i)
+            else:
+                self.progress.setRange(0, 0)
+            self.stage.setText(f"First launch: {msg}…")
+
+        def done(engine):
+            self.menuBar().setEnabled(True)
+            self.progress.setRange(0, 1)
+            self.progress.setValue(0)
+            self.stage.setText("breseq is set up. Ready.")
+            self._append(f"breseq engine installed in {engine.root}")
+            self.set_engine(engine)
+
+        def failed(tb):
+            self.menuBar().setEnabled(True)
+            self.progress.setRange(0, 1)
+            self.stage.setText("breseq could not be set up. See the log below.")
+            self._append(tb)
+            QMessageBox.critical(self, "Setup failed",
+                                 "breseqy couldn't set up its built-in copy of breseq.\n\n"
+                                 + tb.strip().splitlines()[-1])
+
+        self._setup_thread = run_in_thread(
+            self, lambda p: install_engine(need.archive, need.target, p), done, failed, prog)
+
+    def _selftest(self) -> None:
+        if self.engine is None or (self.run and self.run.is_running()):
+            QMessageBox.information(self, "Not now", "Wait until breseq is set up and not running.")
+            return
+        from breseqy.selftest import run_selftest
+        self.run_btn.setEnabled(False)
+        self.progress.setRange(0, 0)
+        self._append("Testing the installation with a small made-up genome…")
+
+        def done(res):
+            self.run_btn.setEnabled(True)
+            self.progress.setRange(0, 1)
+            self.progress.setValue(1 if res.ok else 0)
+            for m in res.messages:
+                self._append("  " + m)
+            verdict = "passed" if res.ok else "FAILED"
+            self.stage.setText(f"Installation test {verdict} ({res.seconds:.0f} s).")
+            box = QMessageBox.information if res.ok else QMessageBox.warning
+            box(self, f"Installation test {verdict}",
+                ("Everything works: breseq found the two planted mutations and the report was built."
+                 if res.ok else "Something is wrong:\n\n" + "\n".join(res.messages)) +
+                f"\n\nTest files: {res.out_dir}")
+            if res.report_html:
+                self.report_html = res.report_html
+                self.results_dir = res.out_dir / "breseq"
+                self.open_btn.setEnabled(True)
+                self.breseq_btn.setEnabled(True)
+
+        def failed(tb):
+            self.run_btn.setEnabled(True)
+            self.progress.setRange(0, 1)
+            self._append(tb)
+            self.stage.setText("Installation test crashed. See the log below.")
+
+        self._test_thread = run_in_thread(
+            self, lambda p: run_selftest(self.engine, progress=lambda m: p(m)), done, failed,
+            lambda m: self.stage.setText(f"Installation test: {m}…"))
 
     # ---- menus ---------------------------------------------------------
     def _build_menus(self) -> None:
@@ -236,6 +317,9 @@ class MainWindow(QMainWindow):
         h = self.menuBar().addMenu("&Help")
         a = QAction("breseq Documentation", self)
         a.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(DOCS_URL)))
+        h.addAction(a)
+        a = QAction("Test breseqy Installation…", self)
+        a.triggered.connect(self._selftest)
         h.addAction(a)
         a = QAction("About breseqy", self)
         a.triggered.connect(self._about)
@@ -582,10 +666,15 @@ def run_app(argv: list[str]) -> int:
     app.setApplicationName("breseqy")
     app.setOrganizationName("breseqy")
     app.setApplicationVersion(__version__)
+    need = None
     try:
         engine, err = find_engine(), ""
+    except EngineNeedsSetup as exc:
+        engine, err, need = None, "", exc
     except EngineNotFound as exc:
         engine, err = None, str(exc)
     win = MainWindow(engine, err)
     win.show()
+    if need is not None:
+        win.setup_engine(need)
     return app.exec()

@@ -6,7 +6,32 @@ each mutation falls in its gene and protein.
 
 See [PROJECT_PROMPT.md](PROJECT_PROMPT.md) for the full spec and milestones.
 
-## Status: Milestone 3
+## Status: Milestone 4 — a Mac app you can share
+
+```bash
+packaging/make_app.sh          # builds, signs (ad-hoc) and zips the app
+```
+
+- Output: `dist/breseqy-<version>-arm64.zip` (~176 MB) containing `breseqy.app`
+  (Apple Silicon). The app itself is built in `~/Library/Caches/breseqy-build/`
+  because iCloud Drive (Documents sync) adds Finder metadata that breaks code signing.
+- Everything is inside: Python, Qt, and a trimmed breseq 0.40.1 + bowtie2 + R
+  engine (1.1 GB conda env → 294 MB, shipped as a 112 MB archive).
+- On first launch the engine is unpacked once to `~/Library/breseqy/engines/<id>/`
+  (about 10 s, shown in the window). conda environments contain absolute paths,
+  so they must live at one fixed place; this also lets users move the app freely.
+- **Help › Test breseqy Installation** (or `breseqy.app/Contents/MacOS/breseqy --selftest`)
+  makes a small genome with two planted mutations, runs breseq and builds a report.
+- Command line inside the app: `--selftest [DIR]`, `--report RUN_DIR [-r ref.gbk]`,
+  `--setup-engine`.
+
+**Giving it to lab members:** send the zip. After unzipping, the first launch is blocked
+because the app isn't notarized: right-click › Open, or on newer macOS go to System
+Settings › Privacy & Security and click **Open Anyway**. (Notarization needs an Apple
+Developer account; see milestone 7.)
+
+## Milestone 3 features
+
 
 **Graphical mutation report.** After every run (or File › Make Report for an Existing
 breseq Folder…, or `python -m breseqy.report RUN_DIR [-r ref.gbk]`), breseqy writes
