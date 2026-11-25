@@ -6,7 +6,20 @@ each mutation falls in its gene and protein.
 
 See [PROJECT_PROMPT.md](PROJECT_PROMPT.md) for the full spec and milestones.
 
-## Status: Milestone 6 — batches and comparisons
+## Status: Milestone 7 — ready to share with the lab
+
+```bash
+packaging/make_app.sh        # icon, licenses, app, signature, DMG + zip (about 30 s)
+```
+
+- `dist/breseqy-<version>-arm64.dmg`: drag-to-Applications installer with an
+  "If breseqy won't open" note (the app is ad-hoc signed, not notarized).
+- App icon (`packaging/make_icon.py`), **Help › breseqy User Guide** (bundled
+  `breseqy/docs/guide.html`, written for non-programmers), **Help › Licenses**.
+- `packaging/collect_licenses.py` copies the license files of all 164 bundled packages
+  into the app with `THIRD_PARTY_NOTICES.md`.
+
+## Milestone 6 — batches and comparisons
 
 - **Queue tab:** *Add batch of samples…* picks read files or a whole folder and groups them
   into samples automatically (R1/R2 mates, multiple lanes), using the reference and
@@ -133,6 +146,10 @@ GUI end-to-end check (offscreen): `python scripts/gui_run_check.py OUTDIR`.
 
 ## License
 
-breseqy bundles breseq (GPL-2.0-or-later) and is distributed under GPL-2.0-or-later.
-If you use breseq results, please cite: Deatherage & Barrick (2014)
-*Methods Mol. Biol.* 1151:165–188.
+breseqy is free software under the **GNU General Public License v3.0 or later** (see `LICENSE`).
+The app bundles breseq (Barrick lab; GPL), bowtie2 (GPL-3.0-or-later), R (GPL), Python,
+Qt/PySide6 (LGPL-3.0) and other open-source packages, each under its own license; breseq,
+bowtie2 and R run as separate programs. See Help › Licenses in the app.
+
+If you use breseq results, please cite: Deatherage & Barrick (2014) *Methods Mol. Biol.*
+1151:165–188 (and Barrick et al. 2014 *BMC Genomics* 15:1039 for junction predictions).

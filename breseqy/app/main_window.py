@@ -332,11 +332,17 @@ class MainWindow(QMainWindow):
         a.triggered.connect(self._reset_options)
         m.addAction(a)
         h = self.menuBar().addMenu("&Help")
+        a = QAction("breseqy User Guide", self, shortcut=QKeySequence.HelpContents)
+        a.triggered.connect(self._open_guide)
+        h.addAction(a)
         a = QAction("breseq Documentation", self)
         a.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(DOCS_URL)))
         h.addAction(a)
         a = QAction("Test breseqy Installation…", self)
         a.triggered.connect(self._selftest)
+        h.addAction(a)
+        a = QAction("Licenses", self)
+        a.triggered.connect(self._open_licenses)
         h.addAction(a)
         a = QAction("About breseqy", self)
         a.triggered.connect(self._about)
@@ -499,13 +505,32 @@ class MainWindow(QMainWindow):
         if opts:
             self.statusBar().showMessage("Restored options from your last run.", 6000)
 
+    def _open_guide(self) -> None:
+        guide = Path(__file__).resolve().parent.parent / "docs" / "guide.html"
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(guide)))
+
+    def _open_licenses(self) -> None:
+        import sys
+        here = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2] / "build"))
+        lic = here / "licenses"
+        if not lic.exists():
+            QMessageBox.information(self, "Licenses", "breseqy is GPL-3.0-or-later. License files are "
+                                    "collected when the app is built (packaging/collect_licenses.py).")
+            return
+        notices = lic / "THIRD_PARTY_NOTICES.md"
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(lic)))
+        if notices.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(notices)))
+
     def _about(self) -> None:
         v = self.engine.versions if self.engine else {}
         QMessageBox.about(
             self, "About breseqy",
             f"<b>breseqy {__version__}</b><br>A friendly front end for breseq.<br><br>"
-            f"Bundled breseq {v.get('breseq', '?')} (GPL-2.0-or-later), "
-            f"bowtie2 {v.get('bowtie2', '?')}, R {v.get('R', '?')}.<br><br>"
+            "Free software under the GNU GPL v3.0 or later.<br>"
+            f"Bundled breseq {v.get('breseq', '?')} (Barrick lab, GPL), "
+            f"bowtie2 {v.get('bowtie2', '?')} (GPL-3), R {v.get('R', '?')} (GPL), Qt (LGPL-3). "
+            "See Help › Licenses.<br><br>"
             "If you use breseq, please cite:<br>Deatherage DE, Barrick JE (2014) "
             "Identification of mutations in laboratory-evolved microbes from "
             "next-generation sequencing data using breseq. "

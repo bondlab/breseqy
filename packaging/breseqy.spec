@@ -17,6 +17,8 @@ a = Analysis(
         (str(ROOT / "breseqy" / "report" / "templates"), "breseqy/report/templates"),
         (str(BUILD / "engine.tar.gz"), "."),
         (str(BUILD / "engine.json"), "."),
+        (str(ROOT / "breseqy" / "docs"), "breseqy/docs"),
+        (str(BUILD / "licenses"), "licenses"),
     ],
     hiddenimports=["PySide6.QtSvg", "Bio.SeqIO.InsdcIO", "Bio.GenBank"],
     excludes=["tkinter", "matplotlib", "IPython", "pytest", "PyInstaller",
@@ -42,7 +44,7 @@ app = BUNDLE(
         "CFBundleVersion": version["__version__"],
         "LSMinimumSystemVersion": "13.0",
         "NSHighResolutionCapable": True,
-        "NSHumanReadableCopyright": "breseqy is GPL-2.0-or-later. Bundles breseq "
+        "NSHumanReadableCopyright": "breseqy is GPL-3.0-or-later. Bundles breseq "
                                     f"{engine['versions'].get('breseq', '')} (Barrick lab, GPL).",
         "LSApplicationCategoryType": "public.app-category.education",
     },

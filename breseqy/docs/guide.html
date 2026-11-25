@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>breseqy User Guide</title>
+<style>
+  :root { --bg:#f6f7f9; --panel:#fff; --ink:#1d1f23; --muted:#5f6670; --line:#dfe2e7; --accent:#2f5d9a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#16181c; --panel:#1f2228; --ink:#e8eaed; --muted:#a0a7b1; --line:#343842; --accent:#8db3ea; }
+  }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font:16px/1.6 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  main { max-width:820px; margin:0 auto; padding:28px 20px 80px; }
+  h1 { font-size:30px; margin:0 0 4px; }
+  h2 { font-size:21px; margin:38px 0 8px; padding-top:8px; border-top:1px solid var(--line); }
+  h3 { font-size:17px; margin:22px 0 4px; }
+  a { color:var(--accent); }
+  .lead { color:var(--muted); font-size:17px; }
+  .box { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 16px; margin:12px 0; }
+  .tip { border-left:4px solid #1e8449; }
+  .warn { border-left:4px solid #d68910; }
+  kbd { border:1px solid var(--line); border-bottom-width:2px; border-radius:4px; padding:0 5px; font-size:14px;
+        background:var(--panel); }
+  table { border-collapse:collapse; width:100%; font-size:15px; }
+  td, th { border-bottom:1px solid var(--line); padding:6px 8px; text-align:left; vertical-align:top; }
+  .g { display:inline-block; min-width:22px; text-align:center; border-radius:6px; color:#fff; font-weight:700;
+       font-size:13px; padding:0 6px; }
+  .g1 { background:#c0392b; } .g2 { background:#d68910; } .g3 { background:#7f8c8d; } .g4 { background:#a9a9a9; }
+  nav ol { padding-left:20px; columns:2; }
+</style>
+</head>
+<body>
+<main>
+<h1>breseqy User Guide</h1>
+<p class="lead">breseqy runs <b>breseq</b> for you, with no command line or installing, and draws
+where each mutation falls in its gene and protein.</p>
+
+<nav class="box"><ol>
+  <li><a href="#install">Installing and first launch</a></li>
+  <li><a href="#run">Running one sample</a></li>
+  <li><a href="#options">Choosing options</a></li>
+  <li><a href="#report">Reading the report</a></li>
+  <li><a href="#insert">Insertions and transposons</a></li>
+  <li><a href="#domains">Protein domains (InterPro)</a></li>
+  <li><a href="#batch">Many samples: the queue</a></li>
+  <li><a href="#compare">Comparing samples</a></li>
+  <li><a href="#trouble">Troubleshooting</a></li>
+  <li><a href="#cite">Citing and licenses</a></li>
+</ol></nav>
+
+<h2 id="install">1. Installing and first launch</h2>
+<ol>
+  <li>Open <b>breseqy.dmg</b> and drag <b>breseqy</b> onto the <b>Applications</b> folder.</li>
+  <li>The first time, <b>right-click</b> (or Control-click) breseqy in Applications and choose <b>Open</b>, then
+      <b>Open</b> again. On newer macOS, if it still won't open, go to <b>System Settings › Privacy &amp; Security</b>
+      and click <b>Open Anyway</b>. This is needed because breseqy isn't registered with Apple; you only do it once.</li>
+  <li>On first launch breseqy sets up its built-in copy of breseq, bowtie2 and R (about 10 seconds,
+      shown at the bottom of the window). Nothing else needs installing.</li>
+</ol>
+<div class="box tip">To check everything works, choose <b>Help › Test breseqy Installation</b>. It makes a tiny
+genome with two planted mutations, runs breseq and builds a report in under a minute.</div>
+<p>breseqy needs an Apple Silicon Mac (M1 or newer) running macOS 13 or later.</p>
+
+<h2 id="run">2. Running one sample</h2>
+<p>On the <b>New run</b> tab:</p>
+<ol>
+  <li><b>Reference genome(s):</b> drag in the reference, ideally a <b>GenBank</b> file (<code>.gbk</code>/<code>.gb</code>).
+      From NCBI, download it as “GenBank (full)” so it includes genes and sequence. Add plasmids as extra files.</li>
+  <li><b>Read files:</b> drag in your FASTQ files (<code>.fastq</code> or <code>.fastq.gz</code>). For paired reads,
+      add <b>both</b> R1 and R2.</li>
+  <li><b>Sample name</b> and <b>Save results in</b> are filled in for you; change them if you like.</li>
+  <li>Click <b>Run breseq</b>. The progress bar shows breseq's 15 steps; a typical bacterial sample takes
+      10–60 minutes.</li>
+</ol>
+<p>Before starting, breseqy checks your files and explains any problem in plain English (for example, a GenBank
+file with no genes, or an R1 file without its R2 partner). <b>Cancel</b> stops breseq; running again in the same
+folder picks up where it stopped.</p>
+<p>When breseq finishes, breseqy makes its report and opens it. <b>Open report</b> reopens it; <b>breseq page</b>
+opens breseq's own results page.</p>
+
+<h2 id="options">3. Choosing options</h2>
+<p>The defaults are breseq's recommended settings. The common choices are on the main form:</p>
+<table>
+  <tr><th>Option</th><th>When to use it</th></tr>
+  <tr><td>My sample is a mixed population</td><td>Populations or anything that isn't a single clone. breseq
+      then reports mutations in only some of the reads, with their frequency.</td></tr>
+  <tr><td>Reads are Oxford Nanopore</td><td>Nanopore reads basecalled in fast mode.</td></tr>
+  <tr><td>Only use enough reads for … coverage</td><td>Speeds up runs; 60–120× is plenty for a clone. Use 10–20× for
+      a quick test.</td></tr>
+  <tr><td>Contig reference files</td><td>Many contigs from a draft assembly (they share one coverage model).</td></tr>
+  <tr><td>Targeted / amplicon sequencing</td><td>Deep sequencing of selected regions.</td></tr>
+</table>
+<p><b>Advanced options</b> hold every other breseq setting, grouped into tabs. Hover over any option to see what
+it does. An empty box means “use breseq's default”, shown in grey. The <b>Command</b> box shows the exact breseq
+command, if you want to note it in a methods section.</p>
+<p><b>File › Save Settings</b> saves a setup to reuse; <b>File › Open Settings</b> also opens the
+<code>breseqy_run.json</code> saved in any results folder, to repeat a run exactly.</p>
+
+<h2 id="report">4. Reading the report</h2>
+<p>The report (<code>breseqy_report/report.html</code> inside the results folder) opens in your web browser and
+works offline. From top to bottom:</p>
+<ul>
+  <li><b>Changes most likely to matter</b>: a short list to read first.</li>
+  <li><b>Where the mutations are</b>: the genome with a mark for each change. Click a mark to jump to it.</li>
+  <li><b>All mutations</b>: a table you can sort, search, and filter by type.</li>
+  <li><b>Mutation details</b>: one card per change, with a plain-English sentence, a picture of the gene
+      neighbourhood, and the protein.</li>
+</ul>
+<p>Mutations are sorted into four groups:</p>
+<table>
+  <tr><td><span class="g g1">1</span></td><td><b>Changes a protein.</b> First, changes that create a stop
+      (premature stop, frameshift, insertion into the gene, gene deleted), then amino-acid changes.</td></tr>
+  <tr><td><span class="g g2">2</span></td><td><b>Likely promoter region.</b> Between genes, within 400 bp upstream
+      of a gene start, or insertions predicted to switch on a neighbouring gene.</td></tr>
+  <tr><td><span class="g g3">3</span></td><td><b>Silent and other intergenic changes.</b></td></tr>
+  <tr><td><span class="g g4">4</span></td><td><b>Possible sequencing errors.</b> Changes in the length of a run of
+      the same base (e.g. 7 T's becoming 8) or a short repeat, which are common sequencing/replication errors.
+      Check these before trusting them.</td></tr>
+</table>
+<h3>The pictures</h3>
+<ul>
+  <li><b>Gene neighbourhood:</b> genes are arrows pointing in their direction of transcription; the affected gene
+      is dark blue. The red mark shows the change; shaded areas are deletions or missing coverage.</li>
+  <li><b>Protein:</b> a bar from the first to last amino acid. A red dot marks an amino-acid change; for
+      truncations, the dashed part is what's lost, and red shows new out-of-frame sequence.</li>
+</ul>
+<p>Every card links to <b>breseq evidence</b>, the read alignments supporting the call. Each picture can be
+saved as PNG or SVG, and <code>breseqy_figures.pdf</code> has them all, one per page, for slides or papers.
+<code>mutations.tsv</code> opens in Excel.</p>
+<p><b>Mixed populations:</b> a slider at the top hides mutations found in fewer than a chosen % of reads
+(starting at 30%).</p>
+<p><b>Other evidence:</b> the last section lists signals breseq found but didn't turn into a mutation call:
+new junctions (grouped into likely insertions or deletions) and regions with no reads. Treat these as leads to
+check.</p>
+
+<h2 id="insert">5. Insertions and transposons</h2>
+<p>When an insertion sequence (IS), transposon or other DNA is inserted, its card has an extra picture,
+<b>Inside the inserted DNA</b>, showing the genes carried by the inserted piece, the way they now point, and
+predicted promoters (green bent arrows) and terminators (purple). breseqy then explains whether the insertion may:</p>
+<ul>
+  <li><b>▲ increase</b> expression of a nearby gene, by transcription reading out of the element into it;</li>
+  <li><b>▼ reduce</b> expression, for example of genes that shared a transcript with the interrupted gene (polar
+      effect), or simply knock the gene out;</li>
+  <li><b>●</b> possibly affect a gene in other ways (e.g. antisense transcription).</li>
+</ul>
+<p>For an interrupted gene it also says whether its second half could still be made (an in-frame start codon
+with a ribosome-binding site after the insertion). These are sequence-based predictions to test, for example
+by RT-qPCR.</p>
+
+<h2 id="domains">6. Protein domains (InterPro)</h2>
+<p>Under each protein bar, a track shows its domains, signal peptide (SP), transmembrane helices (dark bars),
+coiled coils and disordered regions, and the sentence says which ones a mutation hits, keeps or removes.
+Annotations already in your GenBank file (for example “signal peptide” or “6-heme cytochrome” notes) are shown
+too and take priority.</p>
+<div class="box warn"><b>What leaves your computer:</b> with <b>Preferences › Look up protein domains online</b>
+turned on, breseqy sends only a checksum (MD5) of each affected protein to InterPro at EMBL-EBI, not your
+sequences or reads. If you also enter an <b>email address</b>, proteins InterPro hasn't seen are sent to
+InterProScan (this sends the protein sequence, as EBI requires an email for it). Results are saved on your
+Mac so each protein is looked up once. You're asked about this the first time you make a report.</div>
+
+<h2 id="batch">7. Many samples: the queue</h2>
+<ol>
+  <li>On <b>New run</b>, choose the reference and options to use for every sample.</li>
+  <li>On the <b>Queue</b> tab, click <b>Add batch of samples…</b> and choose read files or a whole folder. breseqy
+      groups files into samples (R1 with R2, several lanes together); check the names.</li>
+  <li>Choose where to save results (one folder per sample) and click <b>Add to queue</b>, then <b>Start queue</b>.</li>
+</ol>
+<p>Samples run one after another, each with its own report. You can pause after the current sample, cancel,
+reorder, or run a failed sample again. The queue is saved: if you quit, it carries on next time you start it.</p>
+
+<h2 id="compare">8. Comparing samples</h2>
+<p>When a batch finishes, breseqy compares its samples automatically (or use the <b>Compare</b> tab with any
+finished results folders that used the same reference). <code>comparison.html</code> shows:</p>
+<ul>
+  <li><b>Genes changed in more than one sample</b>, even by different mutations. Independent hits in the same gene
+      often point to selection on that gene.</li>
+  <li>A <b>table of every change × sample</b>, with the % of reads in each. Changes present in <i>every</i> sample
+      were probably already in the starting strain; a checkbox hides them. Click a cell to open that sample's card.</li>
+  <li>breseq's own <b>gdtools COMPARE</b> table, and <code>comparison.tsv</code> for Excel.</li>
+</ul>
+
+<h2 id="trouble">9. Troubleshooting</h2>
+<table>
+  <tr><td>breseqy won't open</td><td>See <a href="#install">step 2 of installing</a> (right-click › Open, or Open
+      Anyway in Privacy &amp; Security).</td></tr>
+  <tr><td>Not sure it's working</td><td><b>Help › Test breseqy Installation</b>.</td></tr>
+  <tr><td>breseq stopped with an error</td><td>Read the last lines of the log at the bottom of the window. Common
+      causes: reads that don't match the reference, a reference without sequence, or a full disk. The full log is
+      saved as <code>breseqy_run.log</code> in the results folder.</td></tr>
+  <tr><td>No gene names in the report</td><td>The reference was FASTA or had no genes; use a GenBank (full) file.</td></tr>
+  <tr><td>No protein domains</td><td>Turn on <b>Preferences › Look up protein domains online</b> and rebuild the
+      report (File › Make Report for an Existing breseq Folder).</td></tr>
+  <tr><td>Old results, new pictures</td><td><b>File › Make Report for an Existing breseq Folder…</b> works on any
+      breseq results folder.</td></tr>
+</table>
+<p>breseqy stores its engine in <code>~/Library/breseqy/engines</code>, the queue in
+<code>~/Library/breseqy/queue.json</code>, and saved protein lookups in <code>~/Library/breseqy/interpro_cache</code>.
+Deleting the <code>~/Library/breseqy</code> folder resets everything (breseqy sets itself up again next launch).</p>
+
+<h2 id="cite">10. Citing and licenses</h2>
+<p>The mutation calls come from breseq. Please cite:</p>
+<p class="box">Deatherage DE, Barrick JE (2014) Identification of mutations in laboratory-evolved microbes from
+next-generation sequencing data using breseq. <i>Methods Mol. Biol.</i> 1151:165–188.<br>
+For new-junction (structural variant) predictions: Barrick JE <i>et al.</i> (2014) <i>BMC Genomics</i> 15:1039.<br>
+For protein domains: InterPro (Blum M <i>et al.</i>, <i>Nucleic Acids Res.</i>).</p>
+<p>breseqy is free software under the GNU General Public License v3.0 or later. It includes breseq
+(Barrick lab), bowtie2, R, Python, Qt and other open-source software, each under its own license. See
+<b>Help › Licenses</b>.</p>
+</main>
+</body>
+</html>
