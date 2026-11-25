@@ -25,7 +25,7 @@ app = QCoreApplication(sys.argv)
 eng = find_engine()
 print("engine", eng.root, eng.probe_versions(), flush=True)
 run = BreseqRun(eng, RunConfig([a.ref], a.reads, a.out, name="smoke", threads=a.j,
-                               limit_fold_coverage=a.l))
+                               options={"limit_fold_coverage": a.l}))
 result = {}
 pid_box = {}
 

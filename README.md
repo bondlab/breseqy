@@ -6,15 +6,24 @@ each mutation falls in its gene and protein.
 
 See [PROJECT_PROMPT.md](PROJECT_PROMPT.md) for the full spec and milestones.
 
-## Status: Milestone 1
+## Status: Milestone 2
 
-- PySide6 window: drag in reference + reads, choose an output folder, set
-  processors / polymorphism mode / nanopore / read limit, **Run**, live log,
-  stage progress, **Cancel** (stops breseq and its bowtie2/R children),
-  **Open results**.
-- Uses its own breseq engine in `.engine/` (never the user's PATH).
-- Each run writes `breseqy_run.json` (settings, versions, status) and
-  `breseqy_run.log` (full console output) into the output folder.
+- **Files:** drag in reference(s) and reads; sample name and output folder are
+  suggested automatically.
+- **Options** come from [`breseqy/options_schema.yaml`](breseqy/options_schema.yaml):
+  every breseq 0.40.1 option, with plain-English labels and tooltips. Basic
+  options sit on the main form; the rest are under **Advanced options**, in tabs
+  (a dot marks tabs with changes). Empty field = breseq's default, and defaults
+  that depend on polymorphism mode update when you tick it.
+- **Command preview** shows the exact breseq command that will run.
+- **Checks before running:** reference format (GenBank/GFF3/FASTA, protein
+  records, missing genes, gzip), read format (FASTQ/SAM/BAM, long reads →
+  nanopore hint), missing R1/R2 mates, writable output folder, and free disk space.
+- **Settings:** File › Save Settings / Open Settings (also opens any
+  `breseqy_run.json` from a previous run). Options from your last run are
+  restored at launch (files and read limit are not).
+- Live log, stage progress (15 steps), Cancel, and optionally opening results
+  when finished.
 
 ## Developer setup (Apple Silicon)
 
@@ -35,6 +44,7 @@ Tests: `conda run -n breseqy-dev pytest`
 Headless end-to-end check:
 `python scripts/smoke_run.py OUTDIR ref.gbk R1.fastq.gz R2.fastq.gz -l 10`
 (add `--cancel-after 2` to test cancelling).
+GUI end-to-end check (offscreen): `python scripts/gui_run_check.py OUTDIR`.
 
 ## License
 

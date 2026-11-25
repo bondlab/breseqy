@@ -8,11 +8,13 @@ import subprocess
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
 from breseqy import __version__
 from breseqy.engine.locate import Engine
+from breseqy.engine.schema import load_schema
 
 # breseq announces each pipeline stage with "+++   NOW PROCESSING <stage>".
 STAGE_PREFIX = "+++   NOW PROCESSING"
@@ -35,6 +37,10 @@ KNOWN_STAGES = [
 ]
 
 
+SETTINGS_FORMAT = "breseqy-run-settings"
+SETTINGS_VERSION = 1
+
+
 @dataclass
 class RunConfig:
     references: list[str]
@@ -42,10 +48,7 @@ class RunConfig:
     output_dir: str
     name: str = ""
     threads: int = 1
-    polymorphism: bool = False
-    nanopore: bool = False
-    limit_fold_coverage: int = 0
-    extra_args: list[str] = field(default_factory=list)
+    options: dict[str, Any] = field(default_factory=dict)  # keyed by schema option key
 
     def __post_init__(self) -> None:
         # breseq runs with the output folder as its working directory, so
@@ -56,6 +59,11 @@ class RunConfig:
         self.references = [absolute(p) for p in self.references]
         self.reads = [absolute(p) for p in self.reads]
         self.output_dir = absolute(self.output_dir)
+        self.options = load_schema().clean(self.options)
+
+    @property
+    def polymorphism(self) -> bool:
+        return bool(self.options.get("polymorphism"))
 
     def validate(self) -> list[str]:
         """Return plain-English problems; empty list means OK to run."""
@@ -71,6 +79,7 @@ class RunConfig:
             problems.append("Choose a folder to save the results in.")
         if self.threads < 1:
             problems.append("Number of processors must be at least 1.")
+        problems += load_schema().check(self.options)
         return problems
 
     def argv(self, engine: Engine) -> list[str]:
@@ -80,15 +89,33 @@ class RunConfig:
         args += ["-o", self.output_dir, "-j", str(self.threads)]
         if self.name:
             args += ["-n", self.name]
-        if self.polymorphism:
-            args.append("-p")
-        if self.nanopore:
-            args.append("-x")
-        if self.limit_fold_coverage > 0:
-            args += ["-l", str(self.limit_fold_coverage)]
-        args += self.extra_args
+        args += load_schema().to_args(self.options)
         args += self.reads
         return args
+
+    # -- saved settings ------------------------------------------------
+    def to_dict(self) -> dict:
+        return {"format": SETTINGS_FORMAT, "version": SETTINGS_VERSION, **asdict(self)}
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "RunConfig":
+        """Accepts saved settings files and breseqy_run.json run records."""
+        if "config" in d and "argv" in d:  # a breseqy_run.json record
+            d = d["config"]
+        opts = dict(d.get("options") or {})
+        # milestone-1 records stored a few options at top level
+        for old, key in (("polymorphism", "polymorphism"), ("nanopore", "nanopore"),
+                         ("limit_fold_coverage", "limit_fold_coverage")):
+            if d.get(old) and key not in opts:
+                opts[key] = d[old]
+        return cls(
+            references=list(d.get("references") or []),
+            reads=list(d.get("reads") or []),
+            output_dir=d.get("output_dir") or "",
+            name=d.get("name") or "",
+            threads=int(d.get("threads") or 1),
+            options=opts,
+        )
 
 
 def _descendants(pid: int) -> list[int]:

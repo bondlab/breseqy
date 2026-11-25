@@ -15,15 +15,14 @@ class FileList(QWidget):
 
     changed = Signal()
 
-    def __init__(self, title: str, name_filter: str, placeholder: str, parent=None):
+    def __init__(self, title: str, name_filter: str, placeholder: str, rows: int = 3, parent=None):
         super().__init__(parent)
         self._title = title
         self._filter = name_filter
         self.list = QListWidget()
         self.list.setSelectionMode(QListWidget.ExtendedSelection)
         self.list.setAcceptDrops(False)  # drops handled by this widget
-        self.list.setMinimumHeight(60)
-        self.list.setMaximumHeight(96)
+        self.list.setFixedHeight(10 + 19 * rows)
         self.list.setToolTip(placeholder)
         self.setAcceptDrops(True)
 

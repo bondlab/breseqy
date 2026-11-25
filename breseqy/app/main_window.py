@@ -1,26 +1,34 @@
-"""breseqy main window (milestone 1: single run with live log)."""
+"""breseqy main window: configure and run one breseq job."""
 from __future__ import annotations
 
+import json
 import os
 import re
+import shlex
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase
+from PySide6.QtCore import QObject, QSettings, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices, QFontDatabase, QKeySequence
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
-    QPushButton, QSpinBox, QSplitter, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
+    QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
+    QPushButton, QScrollArea, QSpinBox, QSplitter, QToolButton, QVBoxLayout,
+    QWidget,
 )
 
 from breseqy import __version__
+from breseqy.app.options_form import build_forms
 from breseqy.app.widgets import FileList, FolderPicker
+from breseqy.engine.inputs import INFO, preflight
 from breseqy.engine.locate import Engine, EngineNotFound, find_engine
 from breseqy.engine.runner import BreseqRun, RunConfig
+from breseqy.engine.schema import load_schema
 
 REF_FILTER = "Reference genomes (*.gbk *.gb *.gbff *.genbank *.gff *.gff3 *.fasta *.fa *.fna);;All files (*)"
-READS_FILTER = "Sequencing reads (*.fastq *.fq *.fastq.gz *.fq.gz);;All files (*)"
+READS_FILTER = "Sequencing reads (*.fastq *.fq *.fastq.gz *.fq.gz *.sam);;All files (*)"
+SETTINGS_FILTER = "breseqy settings (*.breseqy.json *.json)"
+DOCS_URL = "https://github.com/barricklab/breseq/wiki"
 
 
 class _VersionProbe(QObject):
@@ -36,8 +44,10 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.engine = engine
         self.run: BreseqRun | None = None
+        self.schema = load_schema()
+        self.prefs = QSettings("breseqy", "breseqy")
         self.setWindowTitle("breseqy")
-        self.resize(960, 760)
+        self.resize(1000, 860)
 
         # ---- inputs ----------------------------------------------------
         self.refs = FileList("Choose reference genome files", REF_FILTER,
@@ -62,14 +72,6 @@ class MainWindow(QMainWindow):
         self.threads.setValue(max(1, cores - 1))
         self.threads.setSuffix(f"  of {cores} processors")
 
-        self.poly = QCheckBox("My sample is a mixed population (predict polymorphisms, -p)")
-        self.nanopore = QCheckBox("Reads are Oxford Nanopore (-x)")
-        self.limit = QSpinBox()
-        self.limit.setRange(0, 100000)
-        self.limit.setSpecialValueText("Use all reads")
-        self.limit.setSuffix("× coverage")
-        self.limit.setToolTip("Only analyze enough reads for this coverage (-l). Handy for quick test runs.")
-
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
         form.addRow("Reference genome(s):", self.refs)
@@ -77,11 +79,59 @@ class MainWindow(QMainWindow):
         form.addRow("Sample name:", self.name)
         form.addRow("Save results in:", self.output)
         form.addRow("Processors:", self.threads)
-        form.addRow("Read limit:", self.limit)
-        form.addRow("", self.poly)
-        form.addRow("", self.nanopore)
-        inputs = QGroupBox("New breseq run")
+        inputs = QGroupBox("Files")
         inputs.setLayout(form)
+
+        # ---- options from schema --------------------------------------
+        self.basic, self.advanced = build_forms(self.schema)
+        basic_box = QGroupBox("Options")
+        bl = QVBoxLayout(basic_box)
+        bl.setContentsMargins(4, 4, 4, 4)
+        bl.addWidget(self.basic)
+        self.basic.fields["polymorphism"].changed.connect(self._mode_changed)
+
+        self.adv_toggle = QToolButton()
+        self.adv_toggle.setCheckable(True)
+        self.adv_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.adv_toggle.setArrowType(Qt.RightArrow)
+        self.adv_toggle.setStyleSheet("QToolButton { border: none; font-weight: 600; }")
+        self.adv_toggle.toggled.connect(self._toggle_advanced)
+        self.adv_reset = QPushButton("Reset advanced to defaults")
+        self.adv_reset.clicked.connect(lambda: self.advanced.set_values({}))
+        adv_head = QHBoxLayout()
+        adv_head.addWidget(self.adv_toggle)
+        adv_head.addStretch()
+        adv_head.addWidget(self.adv_reset)
+        self.advanced.setMinimumHeight(300)
+        self.advanced.setVisible(False)
+        self.adv_reset.setVisible(False)
+
+        for w in (self.refs, self.reads, self.output, self.basic, self.advanced):
+            w.changed.connect(self._update_command)
+        for sig in (self.name.textChanged, self.threads.valueChanged):
+            sig.connect(self._update_command)
+
+        self.command = QPlainTextEdit()
+        self.command.setReadOnly(True)
+        mono = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+        mono.setPointSize(10)
+        self.command.setFont(mono)
+        self.command.setFixedHeight(64)
+        self.command.setToolTip("The exact breseq command that will run. You can copy it.")
+
+        form_widget = QWidget()
+        fl = QVBoxLayout(form_widget)
+        fl.addWidget(inputs)
+        fl.addWidget(basic_box)
+        fl.addLayout(adv_head)
+        fl.addWidget(self.advanced)
+        fl.addWidget(QLabel("Command:"))
+        fl.addWidget(self.command)
+        fl.addStretch()
+        form_scroll = QScrollArea()
+        form_scroll.setWidgetResizable(True)
+        form_scroll.setWidget(form_widget)
+        form_scroll.setFrameShape(QScrollArea.NoFrame)
 
         # ---- controls --------------------------------------------------
         self.run_btn = QPushButton("Run breseq")
@@ -93,6 +143,9 @@ class MainWindow(QMainWindow):
         self.open_btn = QPushButton("Open results")
         self.open_btn.setEnabled(False)
         self.open_btn.clicked.connect(self._open_results)
+        self.auto_open = QCheckBox("Open results when finished")
+        self.auto_open.setChecked(self.prefs.value("open_when_done", True, type=bool))
+        self.auto_open.toggled.connect(lambda v: self.prefs.setValue("open_when_done", v))
         self.progress = QProgressBar()
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
@@ -104,32 +157,36 @@ class MainWindow(QMainWindow):
         ctl.addWidget(self.cancel_btn)
         ctl.addWidget(self.open_btn)
         ctl.addWidget(self.progress, 1)
+        ctl.addWidget(self.auto_open)
 
         # ---- log -------------------------------------------------------
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(20000)
-        mono = QFontDatabase.systemFont(QFontDatabase.FixedFont)
-        mono.setPointSize(11)
-        self.log.setFont(mono)
+        logfont = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+        logfont.setPointSize(11)
+        self.log.setFont(logfont)
 
-        top = QWidget()
-        tl = QVBoxLayout(top)
-        tl.setContentsMargins(0, 0, 0, 0)
-        tl.addWidget(inputs)
-        tl.addLayout(ctl)
-        tl.addWidget(self.stage)
+        bottom = QWidget()
+        bl2 = QVBoxLayout(bottom)
+        bl2.setContentsMargins(0, 0, 0, 0)
+        bl2.addLayout(ctl)
+        bl2.addWidget(self.stage)
+        bl2.addWidget(self.log, 1)
 
         split = QSplitter(Qt.Vertical)
-        split.addWidget(top)
-        split.addWidget(self.log)
+        split.addWidget(form_scroll)
+        split.addWidget(bottom)
+        split.setStretchFactor(0, 4)
         split.setStretchFactor(1, 1)
+        split.setSizes([640, 180])
         split.setCollapsible(0, False)
 
         central = QWidget()
         cl = QVBoxLayout(central)
         cl.addWidget(split)
         self.setCentralWidget(central)
+        self._build_menus()
 
         # ---- engine status ---------------------------------------------
         self.engine_label = QLabel()
@@ -144,6 +201,31 @@ class MainWindow(QMainWindow):
             self._probe.done.connect(self._show_versions)
             self._probe.start(engine)
 
+        self._restore_last_options()
+        self._toggle_advanced(False)
+        self._update_command()
+
+    # ---- menus ---------------------------------------------------------
+    def _build_menus(self) -> None:
+        m = self.menuBar().addMenu("&File")
+        a = QAction("Open Settings…", self, shortcut=QKeySequence.Open)
+        a.triggered.connect(self._load_settings_dialog)
+        m.addAction(a)
+        a = QAction("Save Settings As…", self, shortcut=QKeySequence.Save)
+        a.triggered.connect(self._save_settings_dialog)
+        m.addAction(a)
+        m.addSeparator()
+        a = QAction("Reset All Options to Defaults", self)
+        a.triggered.connect(self._reset_options)
+        m.addAction(a)
+        h = self.menuBar().addMenu("&Help")
+        a = QAction("breseq Documentation", self)
+        a.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(DOCS_URL)))
+        h.addAction(a)
+        a = QAction("About breseqy", self)
+        a.triggered.connect(self._about)
+        h.addAction(a)
+
     # ---- helpers -------------------------------------------------------
     def _append(self, line: str) -> None:
         self.log.appendPlainText(line)
@@ -153,13 +235,14 @@ class MainWindow(QMainWindow):
             f"breseqy {__version__} · breseq {v.get('breseq')} · "
             f"bowtie2 {v.get('bowtie2')} · R {v.get('R')}"
         )
+        self._update_command()
 
     def _suggest_name(self) -> None:
         if self._name_touched or not self.reads.paths():
             return
         stem = Path(self.reads.paths()[0]).name
         stem = re.sub(r"\.(fastq|fq)(\.gz)?$", "", stem, flags=re.I)
-        stem = re.sub(r"(_S\d+)?(_L\d{3})?_R?[12](_001)?$", "", stem)
+        stem = re.sub(r"(_S\d+)?(_L\d{3})?[._]R?[12](_001)?$", "", stem)
         self.name.setText(stem)
 
     def _suggest_output(self, name: str) -> None:
@@ -168,6 +251,23 @@ class MainWindow(QMainWindow):
         base = Path(self.reads.paths()[0]).parent
         self.output.set_path(str(base / f"breseq_{name}"))
 
+    def _mode_changed(self) -> None:
+        poly = self.basic.fields["polymorphism"].is_set()
+        self.advanced.set_mode(poly)
+
+    def _toggle_advanced(self, on: bool) -> None:
+        self.advanced.setVisible(on)
+        self.adv_reset.setVisible(on)
+        self.adv_toggle.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+        self._update_adv_title()
+
+    def _update_adv_title(self) -> None:
+        n = self.advanced.changed_count()
+        self.adv_toggle.setText("Advanced options" + (f"  ({n} changed)" if n else ""))
+
+    def _options(self) -> dict:
+        return {**self.basic.values(), **self.advanced.values()}
+
     def _config(self) -> RunConfig:
         return RunConfig(
             references=self.refs.paths(),
@@ -175,16 +275,122 @@ class MainWindow(QMainWindow):
             output_dir=self.output.path(),
             name=self.name.text().strip(),
             threads=self.threads.value(),
-            polymorphism=self.poly.isChecked(),
-            nanopore=self.nanopore.isChecked(),
-            limit_fold_coverage=self.limit.value(),
+            options=self._options(),
         )
+
+    def _update_command(self) -> None:
+        self._update_adv_title()
+        if self.engine is None:
+            return
+        try:
+            argv = self._config().argv(self.engine)
+        except Exception as exc:  # never let the preview break the form
+            self.command.setPlainText(f"(can't build command: {exc})")
+            return
+        argv[0] = "breseq"
+        self.command.setPlainText(" ".join(shlex.quote(a) for a in argv))
 
     def _set_running(self, running: bool) -> None:
         for w in (self.refs, self.reads, self.name, self.output, self.threads,
-                  self.poly, self.nanopore, self.limit, self.run_btn):
+                  self.basic, self.advanced, self.adv_reset, self.run_btn):
             w.setEnabled(not running)
+        self.menuBar().setEnabled(not running)
         self.cancel_btn.setEnabled(running)
+
+    # ---- settings --------------------------------------------------------
+    def apply_config(self, cfg: RunConfig, include_files: bool = True) -> None:
+        if include_files:
+            for lst, paths in ((self.refs, cfg.references), (self.reads, cfg.reads)):
+                lst.list.clear()
+                lst._refresh_placeholder()
+                lst.add_paths(paths)
+            self._name_touched = self._output_touched = True
+            self.name.setText(cfg.name)
+            self.output.set_path(cfg.output_dir)
+        self.threads.setValue(min(cfg.threads, self.threads.maximum()))
+        self.basic.set_values(cfg.options)
+        self.advanced.set_values(cfg.options)
+        self._mode_changed()
+        missing = [p for p in [*cfg.references, *cfg.reads] if not Path(p).is_file()]
+        if include_files and missing:
+            QMessageBox.warning(self, "Some files are missing",
+                                "These files from the saved settings weren't found and were skipped:\n\n"
+                                + "\n".join(missing))
+        unknown = [k for k in cfg.options if self.schema.get(k) is None]
+        if unknown:
+            QMessageBox.warning(self, "Unknown options skipped", ", ".join(unknown))
+        self._update_command()
+
+    def _load_settings_dialog(self) -> None:
+        start = self.prefs.value("settings_dir", str(Path.home()))
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Open saved settings or a previous run (breseqy_run.json)", start,
+            SETTINGS_FILTER + ";;All files (*)")
+        if path:
+            self.load_settings(path)
+
+    def load_settings(self, path: str) -> None:
+        try:
+            cfg = RunConfig.from_dict(json.loads(Path(path).read_text()))
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Couldn't open settings", f"{path}\n\n{exc}")
+            return
+        self.prefs.setValue("settings_dir", str(Path(path).parent))
+        self.apply_config(cfg)
+        self.statusBar().showMessage(f"Loaded settings from {Path(path).name}", 5000)
+
+    def _save_settings_dialog(self) -> None:
+        start = Path(self.prefs.value("settings_dir", str(Path.home())))
+        default = start / f"{self.name.text().strip() or 'breseq_run'}.breseqy.json"
+        path, _ = QFileDialog.getSaveFileName(self, "Save settings", str(default), SETTINGS_FILTER)
+        if path:
+            Path(path).write_text(json.dumps(self._config().to_dict(), indent=2))
+            self.prefs.setValue("settings_dir", str(Path(path).parent))
+            self.statusBar().showMessage(f"Saved settings to {Path(path).name}", 5000)
+
+    def _reset_options(self) -> None:
+        self.basic.set_values({})
+        self.advanced.set_values({})
+        self._mode_changed()
+        self._update_command()
+
+    def _remember_options(self, cfg: RunConfig) -> None:
+        # Options and processor count only; files differ run to run.
+        self.prefs.setValue("last_options", json.dumps(cfg.options))
+        self.prefs.setValue("last_threads", cfg.threads)
+
+    def _restore_last_options(self) -> None:
+        raw = self.prefs.value("last_options", "")
+        if not raw:
+            return
+        try:
+            opts = {k: v for k, v in json.loads(raw).items() if self.schema.get(k)}
+        except ValueError:
+            return
+        # Don't carry over one-run conveniences like the read limit, or
+        # option files that may have moved.
+        opts.pop("limit_fold_coverage", None)
+        opts = {k: v for k, v in opts.items() if self.schema.get(k).type not in ("file", "files")}
+        self.basic.set_values(opts)
+        self.advanced.set_values(opts)
+        t = self.prefs.value("last_threads", 0, type=int)
+        if t:
+            self.threads.setValue(min(t, self.threads.maximum()))
+        self._mode_changed()
+        if opts:
+            self.statusBar().showMessage("Restored options from your last run.", 6000)
+
+    def _about(self) -> None:
+        v = self.engine.versions if self.engine else {}
+        QMessageBox.about(
+            self, "About breseqy",
+            f"<b>breseqy {__version__}</b><br>A friendly front end for breseq.<br><br>"
+            f"Bundled breseq {v.get('breseq', '?')} (GPL-2.0-or-later), "
+            f"bowtie2 {v.get('bowtie2', '?')}, R {v.get('R', '?')}.<br><br>"
+            "If you use breseq, please cite:<br>Deatherage DE, Barrick JE (2014) "
+            "Identification of mutations in laboratory-evolved microbes from "
+            "next-generation sequencing data using breseq. "
+            "<i>Methods Mol. Biol.</i> 1151:165–188.")
 
     # ---- actions -------------------------------------------------------
     def _start(self) -> None:
@@ -193,6 +399,21 @@ class MainWindow(QMainWindow):
         if problems:
             QMessageBox.warning(self, "Can't start yet", "\n\n".join(problems))
             return
+        opts = cfg.options
+        pf = preflight(cfg.references, cfg.reads, cfg.output_dir,
+                       extra_references=[*opts.get("contig_reference", []),
+                                         *opts.get("junction_only_reference", [])],
+                       aligned_sam=bool(opts.get("aligned_sam")),
+                       nanopore=bool(opts.get("nanopore")))
+        if pf.errors():
+            QMessageBox.warning(self, "Please fix these first", "\n\n".join(pf.errors()))
+            return
+        if pf.warnings():
+            ans = QMessageBox.question(
+                self, "Check before running",
+                "\n\n".join(pf.warnings()) + "\n\nRun breseq anyway?")
+            if ans != QMessageBox.Yes:
+                return
         out = Path(cfg.output_dir)
         if (out / "output" / "index.html").exists():
             ans = QMessageBox.question(
@@ -202,7 +423,17 @@ class MainWindow(QMainWindow):
                 "choose a different folder.\n\nContinue in this folder?")
             if ans != QMessageBox.Yes:
                 return
+        self._remember_options(cfg)
         self.log.clear()
+        for r in pf.references:
+            self._append(f"Reference {Path(r.path).name}: {r.format}, {r.records} sequence(s), "
+                         f"{r.length:,} bp, {r.cds:,} genes")
+        for r in pf.reads:
+            self._append(f"Reads {Path(r.path).name}: {r.format}, {r.size / 1e6:,.0f} MB, "
+                         f"first read {r.first_read_length} bp")
+        for i in pf.issues:
+            if i.level == INFO:
+                self._append(i.message)
         self.open_btn.setEnabled(False)
         self.progress.setRange(0, 0)  # busy until first stage
         self.stage.setText("Starting breseq…")
@@ -232,6 +463,8 @@ class MainWindow(QMainWindow):
         self.open_btn.setEnabled(has_results)
         if status == "ok":
             self.stage.setText("Finished! Click “Open results” to see the mutations.")
+            if has_results and self.auto_open.isChecked():
+                self._open_results()
         elif status == "cancelled":
             self.stage.setText("Cancelled. Running again in the same folder resumes where it stopped.")
         else:
@@ -257,6 +490,7 @@ class MainWindow(QMainWindow):
 def run_app(argv: list[str]) -> int:
     app = QApplication(argv)
     app.setApplicationName("breseqy")
+    app.setOrganizationName("breseqy")
     app.setApplicationVersion(__version__)
     try:
         engine, err = find_engine(), ""

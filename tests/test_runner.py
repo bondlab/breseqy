@@ -12,7 +12,7 @@ def test_argv_keeps_paths_with_spaces_intact(tmp_path):
     r1.write_text("x")
     cfg = RunConfig(references=[str(ref)], reads=[str(r1)],
                     output_dir=str(tmp_path / "out dir"), name="EHH 25",
-                    threads=4, polymorphism=True, limit_fold_coverage=20)
+                    threads=4, options={"polymorphism": True, "limit_fold_coverage": 20})
     argv = cfg.argv(Engine(root=Path("/eng")))
     assert argv[0] == "/eng/bin/breseq"
     assert argv[1:3] == ["-r", str(ref)]
@@ -49,3 +49,18 @@ def test_relative_paths_are_made_absolute(tmp_path, monkeypatch):
     assert cfg.output_dir == str(tmp_path / "runs" / "out")
     assert cfg.references == [str(tmp_path / "ref.gbk")]
     assert cfg.reads == [str(tmp_path / "r1.fq")]
+
+
+def test_settings_round_trip_and_m1_record(tmp_path):
+    ref = tmp_path / "r.gbk"; ref.write_text("x")
+    cfg = RunConfig([str(ref)], [str(ref)], str(tmp_path / "o"), name="n", threads=3,
+                    options={"polymorphism": True, "minimum_mapping_quality": 20,
+                             "bogus": 1, "nanopore": False, "bowtie2_stage1": ""})
+    assert cfg.options == {"polymorphism": True, "minimum_mapping_quality": 20}
+    again = RunConfig.from_dict(cfg.to_dict())
+    assert again == cfg
+    m1 = {"config": {"references": [str(ref)], "reads": [str(ref)], "output_dir": "o",
+                     "threads": 2, "polymorphism": True, "nanopore": False,
+                     "limit_fold_coverage": 10, "extra_args": []}, "argv": []}
+    old = RunConfig.from_dict(m1)
+    assert old.options == {"polymorphism": True, "limit_fold_coverage": 10}

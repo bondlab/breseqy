@@ -1,0 +1,586 @@
+# breseq command-line options shown in breseqy (checked against breseq 0.40.1 `breseq -h`).
+#
+# The core inputs (-r references, reads, -o, -n, -j) have dedicated widgets and
+# are not listed here.
+#
+# Fields per option:
+#   key      stable identifier used in saved settings
+#   flag     the breseq flag
+#   type     bool | int | float | text | choice | file | files
+#   label    plain-English label
+#   help     tooltip / explanation
+#   default  breseq's default (display only; empty field = let breseq decide)
+#   mode_defaults: {consensus: x, polymorphism: y}  default depends on -p
+#   choices  for type: choice
+#   min/max  numeric bounds
+#   basic    true = shown on the main form; otherwise under Advanced
+#   empty_ok text options where an explicitly empty value is meaningful
+schema_version: 1
+breseq_version: "0.40.1"
+
+groups:
+  - id: basic
+    title: Basic
+    options:
+      - key: polymorphism
+        flag: -p
+        type: bool
+        basic: true
+        label: My sample is a mixed population (predict polymorphisms)
+        help: >-
+          Turn this on for populations or any sample that is not a single clone.
+          breseq will report mutations present in only part of the reads and give
+          their frequency (POLYMORPHISM mode). Leave off for a clonal isolate
+          (CONSENSUS mode).
+      - key: nanopore
+        flag: -x
+        type: bool
+        basic: true
+        label: Reads are Oxford Nanopore (fast basecalling)
+        help: >-
+          Recommended for nanopore reads basecalled in fast mode. Ignores indels in
+          homopolymers of 4+ bases, which are usually sequencing errors. Not needed
+          for high-accuracy basecalling.
+      - key: limit_fold_coverage
+        flag: -l
+        type: int
+        basic: true
+        min: 1
+        max: 100000
+        default: "use all reads"
+        label: Only use enough reads for this coverage (×)
+        help: >-
+          Analyze a subset of the reads giving roughly this coverage of the
+          reference. 60–120× usually speeds things up with no loss of sensitivity
+          for clonal samples. Small values (10–20×) are handy for quick test runs.
+      - key: contig_reference
+        flag: -c
+        type: files
+        basic: true
+        label: Contig reference files
+        help: >-
+          Extra reference files whose sequences are all expected at the same copy
+          number (e.g. many contigs from a draft assembly). They share one
+          coverage model, which helps when some contigs are very short.
+      - key: targeted_sequencing
+        flag: -t
+        type: bool
+        basic: true
+        label: Targeted / amplicon sequencing
+        help: >-
+          The reference was targeted for ultra-deep sequencing (pull-downs or
+          amplicons). breseq will not fit a coverage distribution, so missing
+          coverage (deletion) predictions are disabled.
+
+  - id: reads
+    title: Reads
+    options:
+      - key: aligned_sam
+        flag: --aligned-sam
+        type: bool
+        label: Inputs are aligned SAM files, not FASTQ
+        help: >-
+          Read files are SAM alignments sorted by read name ('samtools sort -n').
+          Junction prediction is skipped.
+      - key: read_min_length
+        flag: --read-min-length
+        type: int
+        min: 0
+        default: 18
+        label: Ignore reads shorter than (bases, 0 = off)
+        help: Reads shorter than this are ignored.
+      - key: read_max_same_base_fraction
+        flag: --read-max-same-base-fraction
+        type: float
+        min: 0
+        max: 1
+        default: 0.9
+        label: Ignore reads where this fraction is one base
+        help: Reads in which this fraction or more of the bases are the same are ignored (0 = off).
+      - key: read_max_N_fraction
+        flag: --read-max-N-fraction
+        type: float
+        min: 0
+        max: 1
+        default: 0.5
+        label: Ignore reads with this fraction of N bases
+        help: Reads in which this fraction or more of the bases are uncalled (N) are ignored (0 = off).
+      - key: long_read_trigger_length
+        flag: --long-read-trigger-length
+        type: int
+        min: 0
+        default: 1000
+        label: Treat a file as long reads if any read is at least (bases)
+        help: Mark a file as long reads (and split them) if its longest read is at least this long (0 = off).
+      - key: long_read_split_length
+        flag: --long-read-split-length
+        type: int
+        min: 0
+        default: 200
+        label: Split long reads into pieces of (bases)
+        help: >-
+          Long reads are split into pieces at most this long. Much larger values
+          will likely make breseq slower and less accurate.
+      - key: long_read_distribute_remainder
+        flag: --long-read-distribute-remainder
+        type: bool
+        label: Split long reads into equal-sized pieces
+        help: >-
+          Divide long reads into equal pieces shorter than the split length,
+          instead of fixed-length pieces with the leftover end ignored.
+      - key: genbank_field_for_seq_id
+        flag: --genbank-field-for-seq-id
+        type: choice
+        choices: [LOCUS, ACCESSION, VERSION]
+        default: automatic
+        label: GenBank field used for sequence names
+        help: >-
+          Which GenBank header field names each sequence. Automatic checks LOCUS,
+          ACCESSION, then VERSION. If you change it, later tools must use breseq's
+          converted reference (data/reference.gff).
+
+  - id: reference
+    title: Reference
+    options:
+      - key: junction_only_reference
+        flag: -s
+        type: files
+        label: Junction-only reference files
+        help: >-
+          Sequences used only for finding junctions with the main reference, e.g.
+          a transposon or plasmid not in the reference genome.
+      - key: user_evidence_gd
+        flag: --user-evidence-gd
+        type: file
+        filter: "GenomeDiff (*.gd);;All files (*)"
+        label: Report support for these known changes (.gd)
+        help: >-
+          A GenomeDiff file of JC and/or RA evidence items. breseq will report how
+          well the reads support them, even if they don't pass the normal filters.
+
+  - id: alignment
+    title: Alignment
+    options:
+      - key: minimum_mapping_quality
+        flag: -m
+        type: int
+        min: 0
+        max: 255
+        default: 0
+        label: Minimum mapping quality
+        help: >-
+          Ignore alignments with lower mapping quality (MQ = -10·log10 P that the
+          location is wrong; bowtie2 reports 0–255).
+      - key: base_quality_cutoff
+        flag: -b
+        type: int
+        min: 0
+        default: 3
+        label: Ignore bases with quality below
+        help: Bases with quality scores below this are ignored.
+      - key: quality_score_trim
+        flag: --quality-score-trim
+        type: bool
+        label: Trim read ends past a low-quality base
+        help: Trim the ends of reads past any base with quality below the base-quality cutoff.
+      - key: require_match_length
+        flag: --require-match-length
+        type: int
+        min: 0
+        default: 0
+        label: Alignment must cover at least (bases)
+        help: Only consider alignments that cover this many bases of a read.
+      - key: require_match_fraction
+        flag: --require-match-fraction
+        type: float
+        min: 0
+        max: 1
+        default: 0.9
+        label: Alignment must cover at least this fraction of the read
+        help: Only consider alignments that cover this fraction of a read.
+      - key: maximum_read_mismatches
+        flag: --maximum-read-mismatches
+        type: int
+        min: 0
+        default: "off"
+        label: Discard reads with at least this many mismatches
+        help: >-
+          Don't consider reads with this many or more mismatched bases or indels.
+          Unaligned bases at the end of a read count; those at the beginning don't.
+
+  - id: bowtie2
+    title: Bowtie2
+    note: >-
+      breseq also sets bowtie2's seed length (-L) from the read length
+      automatically. Change these only if you know bowtie2 well.
+    options:
+      - key: bowtie2_scoring
+        flag: --bowtie2-scoring
+        type: text
+        default: "--ma 1 --mp 3 --np 0 --rdg 2,3 --rfg 2,3 --ignore-quals"
+        label: Scoring options (all stages)
+        help: Added to every bowtie2 call. Larger scores must mean better alignments.
+      - key: bowtie2_stage1
+        flag: --bowtie2-stage1
+        type: text
+        default: "--local -i S,1,0.25 --score-min L,1,0.9 -k 2000"
+        label: Stage 1 options (fast, near-perfect matches)
+        help: Mapping criteria for the stage 1 alignment.
+      - key: bowtie2_stage2
+        flag: --bowtie2-stage2
+        type: text
+        empty_ok: true
+        default: "--local -i S,1,0.25 --score-min L,6,0.2 -k 2000"
+        label: Stage 2 options (exhaustive, for unmapped reads)
+        help: >-
+          Mapping criteria for stage 2. Type "" (two quote marks) to skip
+          stage 2 entirely.
+      - key: bowtie2_junction
+        flag: --bowtie2-junction
+        type: text
+        default: "--local -i S,1,0.25 --score-min L,1,0.70 -k 2000"
+        label: Junction alignment options
+        help: Mapping criteria for aligning reads to candidate junctions.
+
+  - id: junction
+    title: Junctions
+    options:
+      - key: no_junction_prediction
+        flag: --no-junction-prediction
+        type: bool
+        label: Don't predict new junctions
+        help: >-
+          Skip junction (JC) prediction. Faster, but large deletions, insertions
+          of mobile elements, and rearrangements won't be found.
+      - key: junction_indel_split_length
+        flag: --junction-indel-split-length
+        type: int
+        min: 1
+        default: 3
+        label: Split alignments on indels of at least (bases)
+        help: Indels this long or longer are predicted from junction evidence; shorter ones from read alignments.
+      - key: junction_alignment_pair_limit
+        flag: --junction-alignment-pair-limit
+        type: int
+        min: 0
+        default: 100000
+        label: Max alignment pairs for building candidates (0 = no limit)
+        help: Only consider this many alignment pairs when creating candidate junctions.
+      - key: junction_minimum_candidates
+        flag: --junction-minimum-candidates
+        type: int
+        min: 0
+        default: 100
+        label: Always test at least this many candidates
+        help: Test at least this many of the top-scoring junction candidates, regardless of length.
+      - key: junction_maximum_candidates
+        flag: --junction-maximum-candidates
+        type: int
+        min: 0
+        default: 5000
+        label: Test at most this many candidates (0 = no limit)
+        help: Test no more than this many top-scoring junction candidates.
+      - key: junction_candidate_length_factor
+        flag: --junction-candidate-length-factor
+        type: float
+        min: 0
+        default: 0.1
+        label: Candidate length limit (× reference length, 0 = no limit)
+        help: Keep testing top candidates until their total length reaches this factor times the reference length.
+      - key: junction_minimum_candidate_pos_hash_score
+        flag: --junction-minimum-candidate-pos-hash-score
+        type: int
+        min: 0
+        default: 2
+        label: Min distinct read starts to become a candidate
+        help: Minimum distinct spanning read start positions needed to create a junction candidate.
+      - key: junction_score_cutoff
+        flag: --junction-score-cutoff
+        type: float
+        min: 0
+        default: 3.0
+        label: Max uneven-coverage score to accept (0 = off)
+        help: Maximum -log10 probability of uneven coverage across a junction breakpoint to accept it.
+      - key: junction_minimum_pos_hash_score
+        flag: --junction-minimum-pos-hash-score
+        type: int
+        min: 0
+        mode_defaults: {consensus: 3, polymorphism: 3}
+        label: Min distinct read starts to accept a junction
+        help: Minimum distinct spanning read start positions required to accept a junction.
+      - key: junction_minimum_side_match
+        flag: --junction-minimum-side-match
+        type: int
+        min: 0
+        mode_defaults: {consensus: 1, polymorphism: 6}
+        label: Read must extend past the breakpoint by (bases)
+        help: Minimum bases a read must extend past the breakpoint on each side to support a junction.
+      - key: junction_minimum_pr_no_read_start_per_position
+        flag: --junction-minimum-pr-no-read-start-per-position
+        type: float
+        min: 0
+        max: 1
+        default: 0.1
+        label: Min probability of no read start per position
+        help: Minimum probability assigned that no mapped read starts at a given position and strand.
+      - key: junction_allow_suboptimal_matches
+        flag: --junction-allow-suboptimal-matches
+        type: bool
+        label: Allow suboptimal junction matches (pre-0.35 behavior)
+        help: >-
+          Assign reads to the best-supported junction candidate even if they match
+          another candidate better. Aligns more reads to junctions but may misassign
+          some. Only recommended in consensus mode.
+
+  - id: missing_coverage
+    title: Missing coverage
+    options:
+      - key: deletion_coverage_seed_cutoff
+        flag: --deletion-coverage-seed-cutoff
+        type: float
+        min: 0
+        default: 0
+        label: Start a missing-coverage region below coverage
+        help: Coverage below which missing-coverage (MC) regions are seeded.
+      - key: deletion_coverage_propagation_cutoff
+        flag: --deletion-coverage-propagation-cutoff
+        type: float
+        min: 0
+        default: "auto"
+        label: End a missing-coverage region above coverage (0 = auto)
+        help: Coverage above which MC regions end. 0 = calculated from the coverage distribution.
+      - key: call_mutations_overlapping_MC
+        flag: --call-mutations-overlapping-MC
+        type: bool
+        label: Keep mutations that overlap missing-coverage regions
+        help: Don't ignore read-alignment mutations that overlap missing-coverage evidence.
+
+  - id: consensus
+    title: Consensus
+    note: Thresholds for mutations present in (nearly) all reads.
+    options:
+      - key: consensus_score_cutoff
+        flag: --consensus-score-cutoff
+        type: float
+        min: 0
+        default: 10
+        label: E-value score cutoff (log10)
+        help: Log10 E-value cutoff for consensus base substitutions and small indels.
+      - key: consensus_frequency_cutoff
+        flag: --consensus-frequency-cutoff
+        type: float
+        min: 0
+        max: 1
+        mode_defaults: {consensus: 0.8, polymorphism: 0.8}
+        label: Minimum variant frequency
+        help: Only predict consensus mutations when the variant frequency is above this value.
+      - key: consensus_minimum_variant_coverage
+        flag: --consensus-minimum-variant-coverage
+        type: int
+        min: 0
+        mode_defaults: {consensus: 0, polymorphism: 0}
+        label: Minimum reads supporting the variant
+        help: Only predict consensus mutations when at least this many reads support them.
+      - key: consensus_minimum_total_coverage
+        flag: --consensus-minimum-total-coverage
+        type: int
+        min: 0
+        mode_defaults: {consensus: 0, polymorphism: 0}
+        label: Minimum total reads at the position
+        help: Only predict consensus mutations when at least this many reads are aligned at the position.
+      - key: consensus_minimum_variant_coverage_each_strand
+        flag: --consensus-minimum-variant-coverage-each-strand
+        type: int
+        min: 0
+        mode_defaults: {consensus: 0, polymorphism: 0}
+        label: Minimum supporting reads on each strand
+        help: Only predict consensus mutations when at least this many reads on each strand support them.
+      - key: consensus_minimum_total_coverage_each_strand
+        flag: --consensus-minimum-total-coverage-each-strand
+        type: int
+        min: 0
+        mode_defaults: {consensus: 0, polymorphism: 0}
+        label: Minimum total reads on each strand
+        help: Only predict consensus mutations when at least this many reads on each strand are aligned.
+      - key: consensus_reject_indel_homopolymer_length
+        flag: --consensus-reject-indel-homopolymer-length
+        type: int
+        min: 0
+        mode_defaults: {consensus: "off", polymorphism: "off"}
+        label: Reject indels in homopolymers of length ≥ (0 = off)
+        help: Reject indels that could be expansion/contraction of a homopolymer this long or longer.
+      - key: consensus_reject_surrounding_homopolymer_length
+        flag: --consensus-reject-surrounding-homopolymer-length
+        type: int
+        min: 0
+        mode_defaults: {consensus: "off", polymorphism: "off"}
+        label: Reject substitutions creating homopolymers ≥ (0 = off)
+        help: Reject base substitutions that create a homopolymer this long (e.g. TATTT→TTTTT at 5).
+
+  - id: polymorphism
+    title: Polymorphism
+    note: Thresholds for mutations present in only some of the reads.
+    options:
+      - key: polymorphism_score_cutoff
+        flag: --polymorphism-score-cutoff
+        type: float
+        min: 0
+        mode_defaults: {consensus: 10, polymorphism: 2}
+        label: E-value score cutoff (log10)
+        help: Log10 E-value cutoff for the test of polymorphism vs. no polymorphism.
+      - key: polymorphism_frequency_cutoff
+        flag: --polymorphism-frequency-cutoff
+        type: float
+        min: 0
+        max: 0.5
+        mode_defaults: {consensus: 0.2, polymorphism: 0.05}
+        label: Minimum minor-variant frequency
+        help: >-
+          Only predict polymorphisms above this minor-variant frequency. At 0.05,
+          variants below 5% are rejected and those above 95% are called as
+          consensus mutations instead.
+      - key: polymorphism_minimum_variant_coverage
+        flag: --polymorphism-minimum-variant-coverage
+        type: int
+        min: 0
+        mode_defaults: {consensus: 0, polymorphism: 0}
+        label: Minimum reads supporting each variant
+        help: Only predict polymorphisms when at least this many reads support each alternative allele.
+      - key: polymorphism_minimum_total_coverage
+        flag: --polymorphism-minimum-total-coverage
+        type: int
+        min: 0
+        mode_defaults: {consensus: 0, polymorphism: 0}
+        label: Minimum total reads at the position
+        help: Only predict polymorphisms when at least this many reads are aligned at the position.
+      - key: polymorphism_minimum_variant_coverage_each_strand
+        flag: --polymorphism-minimum-variant-coverage-each-strand
+        type: int
+        min: 0
+        mode_defaults: {consensus: 0, polymorphism: 2}
+        label: Minimum supporting reads on each strand
+        help: Only predict polymorphisms when at least this many reads on each strand support each allele.
+      - key: polymorphism_minimum_total_coverage_each_strand
+        flag: --polymorphism-minimum-total-coverage-each-strand
+        type: int
+        min: 0
+        mode_defaults: {consensus: 0, polymorphism: 0}
+        label: Minimum total reads on each strand
+        help: Only predict polymorphisms when at least this many reads on each strand are aligned.
+      - key: polymorphism_bias_cutoff
+        flag: --polymorphism-bias-cutoff
+        type: float
+        min: 0
+        max: 1
+        mode_defaults: {consensus: "off", polymorphism: "off"}
+        label: Strand/quality bias p-value cutoff (0 = off)
+        help: P-value for Fisher's exact test (strand bias) and K-S test (quality bias).
+      - key: polymorphism_no_indels
+        flag: --polymorphism-no-indels
+        type: bool
+        label: Don't predict indel polymorphisms
+        help: Do not predict insertion/deletion polymorphisms ≤50 bp.
+      - key: polymorphism_reject_indel_homopolymer_length
+        flag: --polymorphism-reject-indel-homopolymer-length
+        type: int
+        min: 0
+        mode_defaults: {consensus: "off", polymorphism: 3}
+        label: Reject indels in homopolymers of length ≥ (0 = off)
+        help: Reject indel polymorphisms that could be expansion/contraction of a homopolymer this long or longer.
+      - key: polymorphism_reject_surrounding_homopolymer_length
+        flag: --polymorphism-reject-surrounding-homopolymer-length
+        type: int
+        min: 0
+        mode_defaults: {consensus: "off", polymorphism: 5}
+        label: Reject substitutions creating homopolymers ≥ (0 = off)
+        help: Reject polymorphic substitutions that create a homopolymer this long.
+
+  - id: output
+    title: Output
+    options:
+      - key: max_flanking_columns
+        flag: --max-flanking-columns
+        type: int
+        min: 0
+        default: 100
+        label: Alignment columns shown around each evidence item (0 = all)
+        help: Maximum flanking columns of aligned reads shown in the HTML evidence pages.
+      - key: max_displayed_reads
+        flag: --max-displayed-reads
+        type: int
+        min: 0
+        default: 100
+        label: Reads shown per evidence item (0 = all)
+        help: Maximum number of reads shown in the HTML output for an evidence item.
+      - key: brief_html_output
+        flag: --brief-html-output
+        type: bool
+        label: Brief HTML output (no read alignments or coverage plots)
+        help: Faster, smaller output, but evidence pages won't have alignments or coverage plots.
+      - key: header_genome_diff
+        flag: -g
+        type: file
+        filter: "GenomeDiff (*.gd);;All files (*)"
+        label: Copy header information from this .gd file
+        help: Include header information from this GenomeDiff file in output.gd.
+      - key: no_javascript
+        flag: --no-javascript
+        type: bool
+        label: Don't include JavaScript in HTML output
+        help: Produce HTML without JavaScript.
+
+  - id: pipeline
+    title: Pipeline
+    options:
+      - key: skip_RA_MC_prediction
+        flag: --skip-RA-MC-prediction
+        type: bool
+        label: Skip read-alignment and missing-coverage evidence
+        help: Skip generating read alignment (RA) and missing coverage (MC) evidence.
+      - key: skip_JC_prediction
+        flag: --skip-JC-prediction
+        type: bool
+        label: Skip new-junction evidence
+        help: Skip generating new junction (JC) evidence.
+      - key: skip_MC_prediction
+        flag: --skip-MC-prediction
+        type: bool
+        label: Skip missing-coverage evidence
+        help: Skip generating missing coverage (MC) evidence.
+      - key: keep_intermediates
+        flag: -k
+        type: bool
+        label: Keep intermediate files (uses much more disk)
+        help: Do not delete intermediate files.
+      - key: per_position_file
+        flag: --per-position-file
+        type: bool
+        label: Write per-position aligned-bases file
+        help: Create an additional file of per-position aligned bases.
+      - key: junction_debug
+        flag: --junction-debug
+        type: bool
+        label: Write junction debugging files
+        help: Output additional junction debugging files.
+
+  - id: experimental
+    title: Experimental
+    note: Experimental breseq features. Use at your own risk.
+    options:
+      - key: cnv
+        flag: --cnv
+        type: bool
+        label: Predict copy-number variation
+        help: Do experimental copy number variation prediction.
+      - key: cnv_tile_size
+        flag: --cnv-tile-size
+        type: int
+        min: 1
+        default: 500
+        label: CNV tile size (bases)
+        help: Tile size for copy number variation prediction.
+      - key: cnv_ignore_redundant
+        flag: --cnv-ignore-redundant
+        type: bool
+        label: CNV uses only non-redundant coverage
+        help: Only consider non-redundant coverage when using CNV.
