@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["BRESEQY_SETTINGS"] = "breseqy-test"   # never touch the user's real preferences
 from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -14,7 +15,10 @@ from breseqy.engine.locate import find_engine
 
 out = Path(sys.argv[1]).absolute()
 D = "/Users/daniel/Projects/Emily_mutants"
-QSettings("breseqy", "breseqy").clear()
+_t = QSettings("breseqy", "breseqy-test")
+_t.clear()
+_t.setValue("interpro_asked", True)    # answer the one-time InterPro question (offline)
+_t.setValue("interpro_online", False)
 app = QApplication(sys.argv)
 QMessageBox.question = staticmethod(lambda *a, **k: print("DIALOG:", a[2][:200]) or QMessageBox.Yes)
 QMessageBox.warning = staticmethod(lambda *a, **k: print("WARNING DIALOG:", a[2][:300]))

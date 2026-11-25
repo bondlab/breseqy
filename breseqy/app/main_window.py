@@ -53,7 +53,8 @@ class MainWindow(QMainWindow):
         self.report_html: Path | None = None
         self._report_thread = None
         self.schema = load_schema()
-        self.prefs = QSettings("breseqy", "breseqy")
+        # BRESEQY_SETTINGS lets test scripts use their own preferences, never the user's
+        self.prefs = QSettings("breseqy", os.environ.get("BRESEQY_SETTINGS", "breseqy"))
         self.setWindowTitle("breseqy")
         self.resize(1000, 860)
 

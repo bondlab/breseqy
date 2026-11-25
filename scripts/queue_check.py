@@ -10,6 +10,7 @@ from pathlib import Path
 work = Path(sys.argv[1]).absolute()
 os.environ["HOME"] = str(work / "home")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ["BRESEQY_SETTINGS"] = "breseqy-test"   # never touch the user's real preferences
 (work / "home").mkdir(parents=True, exist_ok=True)
 
 from PySide6.QtCore import QTimer

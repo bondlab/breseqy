@@ -19,7 +19,7 @@ breseqy is a Mac desktop app that does two things:
 | Report format | **Both**: one self-contained interactive HTML report (inline SVG + vanilla JS, with no CDN so it works offline) and static PNG/SVG/PDF figures (matplotlib) for slides and papers |
 | Protein features | **InterPro / InterProScan 5 REST API** at EBI (Pfam, SignalP, Phobius/TMHMM in one job). Results are cached by protein-sequence SHA-1. EBI requires a contact email: ask for it in Preferences and never fill it in automatically. Without internet, fall back to GenBank `sig_peptide`/`transmembrane`/`region` features if present. |
 | Run types (v1) | Single sample; batch queue (many samples, one reference set); multi-sample comparison via `gdtools COMPARE`; **re-draw an existing breseq output folder** without re-running |
-| Location | `~/Documents/GitHub/breseqy` (git repo) |
+| Location | `~/Projects/GitHub/breseqy` (git repo; outside iCloud-synced Documents) |
 
 ## Facts about breseq to build on
 
