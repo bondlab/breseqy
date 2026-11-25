@@ -1,0 +1,10 @@
+.engine/
+*.log
+__pycache__/
+*.pyc
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+test_runs/
+.DS_Store

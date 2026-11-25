@@ -1,0 +1,242 @@
+"""Build breseq command lines and run them with QProcess."""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
+
+from breseqy import __version__
+from breseqy.engine.locate import Engine
+
+# breseq announces each pipeline stage with "+++   NOW PROCESSING <stage>".
+STAGE_PREFIX = "+++   NOW PROCESSING"
+KNOWN_STAGES = [
+    "Read and reference sequence file input",
+    "Read alignment to reference genome",
+    "Preprocessing alignments for candidate junction identification",
+    "Preliminary analysis of coverage distribution",
+    "Identifying junction candidates",
+    "Re-alignment to junction candidates",
+    "Resolving best read alignments",
+    "Creating BAM files",
+    "Tabulating error counts",
+    "Re-calibrating base error rates",
+    "Examining read alignment evidence",
+    "Polymorphism statistics",
+    "Output",
+    "Output :: Mutation Prediction",
+    "Output :: Mutation Annotation",
+]
+
+
+@dataclass
+class RunConfig:
+    references: list[str]
+    reads: list[str]
+    output_dir: str
+    name: str = ""
+    threads: int = 1
+    polymorphism: bool = False
+    nanopore: bool = False
+    limit_fold_coverage: int = 0
+    extra_args: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # breseq runs with the output folder as its working directory, so
+        # every path handed to it must be absolute.
+        def absolute(p: str) -> str:
+            return str(Path(p).expanduser().absolute()) if p else p
+
+        self.references = [absolute(p) for p in self.references]
+        self.reads = [absolute(p) for p in self.reads]
+        self.output_dir = absolute(self.output_dir)
+
+    def validate(self) -> list[str]:
+        """Return plain-English problems; empty list means OK to run."""
+        problems = []
+        if not self.references:
+            problems.append("Add at least one reference genome file (GenBank .gbk is best).")
+        if not self.reads:
+            problems.append("Add at least one sequencing read file (.fastq or .fastq.gz).")
+        for p in [*self.references, *self.reads]:
+            if not Path(p).is_file():
+                problems.append(f"This file can't be found: {p}")
+        if not self.output_dir:
+            problems.append("Choose a folder to save the results in.")
+        if self.threads < 1:
+            problems.append("Number of processors must be at least 1.")
+        return problems
+
+    def argv(self, engine: Engine) -> list[str]:
+        args = [str(engine.tool("breseq"))]
+        for ref in self.references:
+            args += ["-r", ref]
+        args += ["-o", self.output_dir, "-j", str(self.threads)]
+        if self.name:
+            args += ["-n", self.name]
+        if self.polymorphism:
+            args.append("-p")
+        if self.nanopore:
+            args.append("-x")
+        if self.limit_fold_coverage > 0:
+            args += ["-l", str(self.limit_fold_coverage)]
+        args += self.extra_args
+        args += self.reads
+        return args
+
+
+def _descendants(pid: int) -> list[int]:
+    """All descendant PIDs of pid (bowtie2, samtools, R spawned by breseq)."""
+    try:
+        out = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ppid="],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    children: dict[int, list[int]] = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            c, p = int(parts[0]), int(parts[1])
+            children.setdefault(p, []).append(c)
+    result, stack = [], [pid]
+    while stack:
+        for c in children.get(stack.pop(), []):
+            result.append(c)
+            stack.append(c)
+    return result
+
+
+class BreseqRun(QObject):
+    """One breseq invocation. Emits output lines and stage progress."""
+
+    output = Signal(str)               # one line of stdout/stderr
+    stage_changed = Signal(str, int, int)  # stage name, index (1-based), total
+    finished = Signal(int, str)        # exit code, status: ok | failed | cancelled
+
+    def __init__(self, engine: Engine, config: RunConfig, parent=None):
+        super().__init__(parent)
+        self.engine = engine
+        self.config = config
+        self.proc = QProcess(self)
+        self.proc.setProcessChannelMode(QProcess.MergedChannels)
+        self.proc.readyReadStandardOutput.connect(self._read)
+        self.proc.finished.connect(self._done)
+        self.proc.errorOccurred.connect(self._error)
+        self._buf = ""
+        self._cancelled = False
+        self._stages_seen: list[str] = []
+        self._started = 0.0
+        self._log_fh = None
+
+    # -- control -------------------------------------------------------
+    def start(self) -> None:
+        out = Path(self.config.output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        argv = self.config.argv(self.engine)
+        self._write_run_record(argv, status="running")
+        self._log_fh = open(out / "breseqy_run.log", "a", encoding="utf-8")
+        env = QProcessEnvironment()
+        for k, v in self.engine.environment().items():
+            env.insert(k, v)
+        self.proc.setProcessEnvironment(env)
+        self.proc.setWorkingDirectory(str(out))
+        self._started = time.time()
+        self._emit("$ " + " ".join(_quote(a) for a in argv))
+        self.proc.start(argv[0], argv[1:])
+
+    def cancel(self) -> None:
+        if self.proc.state() == QProcess.NotRunning:
+            return
+        self._cancelled = True
+        self._emit("Stopping breseq…")
+        pid = self.proc.processId()
+        for child in reversed(_descendants(pid)):
+            _kill(child, signal.SIGTERM)
+        self.proc.terminate()
+        QTimer.singleShot(5000, self._force_kill)
+
+    def is_running(self) -> bool:
+        return self.proc.state() != QProcess.NotRunning
+
+    # -- internals -----------------------------------------------------
+    def _force_kill(self) -> None:
+        if self.proc.state() != QProcess.NotRunning:
+            for child in _descendants(self.proc.processId()):
+                _kill(child, signal.SIGKILL)
+            self.proc.kill()
+
+    def _read(self) -> None:
+        self._buf += bytes(self.proc.readAllStandardOutput()).decode("utf-8", "replace")
+        *lines, self._buf = self._buf.split("\n")
+        for line in lines:
+            self._handle_line(line.rstrip("\r"))
+
+    def _handle_line(self, line: str) -> None:
+        self._emit(line)
+        if line.startswith(STAGE_PREFIX):
+            stage = line[len(STAGE_PREFIX):].strip()
+            if stage not in self._stages_seen:
+                self._stages_seen.append(stage)
+            idx = KNOWN_STAGES.index(stage) + 1 if stage in KNOWN_STAGES else len(self._stages_seen)
+            self.stage_changed.emit(stage, idx, max(len(KNOWN_STAGES), idx))
+
+    def _emit(self, line: str) -> None:
+        if self._log_fh:
+            self._log_fh.write(line + "\n")
+            self._log_fh.flush()
+        self.output.emit(line)
+
+    def _error(self, err) -> None:
+        if err == QProcess.FailedToStart:
+            self._emit(f"breseq could not be started: {self.proc.errorString()}")
+            self._finish(-1, "failed")
+
+    def _done(self, code: int, _status) -> None:
+        if self._buf:
+            self._handle_line(self._buf)
+            self._buf = ""
+        if self._cancelled:
+            status = "cancelled"
+        else:
+            status = "ok" if code == 0 else "failed"
+        self._finish(code, status)
+
+    def _finish(self, code: int, status: str) -> None:
+        mins = (time.time() - self._started) / 60 if self._started else 0
+        self._emit(f"breseq {status} (exit code {code}) after {mins:.1f} min")
+        self._write_run_record(self.config.argv(self.engine), status=status, exit_code=code)
+        if self._log_fh:
+            self._log_fh.close()
+            self._log_fh = None
+        self.finished.emit(code, status)
+
+    def _write_run_record(self, argv, status, exit_code=None) -> None:
+        rec = {
+            "breseqy_version": __version__,
+            "engine": str(self.engine.root),
+            "engine_versions": self.engine.versions,
+            "config": asdict(self.config),
+            "argv": argv,
+            "status": status,
+            "exit_code": exit_code,
+            "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        path = Path(self.config.output_dir) / "breseqy_run.json"
+        path.write_text(json.dumps(rec, indent=2))
+
+
+def _kill(pid: int, sig: int) -> None:
+    try:
+        os.kill(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def _quote(arg: str) -> str:
+    return f"'{arg}'" if (" " in arg or not arg) else arg
