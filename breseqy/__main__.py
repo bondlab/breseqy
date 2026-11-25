@@ -3,6 +3,7 @@
     breseqy                       open the app
     breseqy --selftest [OUTDIR]   check the installation end to end (no window)
     breseqy --report RUN_DIR ...  build a report (same options as python -m breseqy.report)
+    breseqy --compare OUT RUN1 RUN2 ... [-r ref.gbk] [--names a,b]   compare samples
     breseqy --setup-engine        unpack the bundled breseq engine now
 """
 import sys
@@ -28,6 +29,12 @@ def main(argv=None) -> int:
     if argv[:1] == ["--report"]:
         from breseqy.report.report import main as report_main
         return report_main(argv[1:])
+    if argv[:1] == ["--compare"]:
+        from breseqy.report.export import ensure_gui
+        _engine_cli()
+        ensure_gui()
+        from breseqy.report.compare import main as compare_main
+        return compare_main(argv[1:])
     if argv[:1] in (["--selftest"], ["--setup-engine"]):
         from breseqy.report.export import ensure_gui
         eng = _engine_cli()

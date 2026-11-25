@@ -49,7 +49,9 @@ def _rc(s: str) -> str:
     return s.translate(str.maketrans("ACGT", "TGCA"))[::-1]
 
 
-def make_test_data(d: Path, seed: int = 7) -> dict:
+def make_test_data(d: Path, seed: int = 7, mutations=(("SNP", SNP_POS), ("DEL", DEL_POS)),
+                   prefix: str = "selftest") -> dict:
+    """Reference GenBank + paired reads carrying `mutations` [(SNP|DEL, position)]."""
     from Bio.Seq import Seq
     from Bio.SeqFeature import FeatureLocation, SeqFeature
     from Bio.SeqRecord import SeqRecord
@@ -65,18 +67,23 @@ def make_test_data(d: Path, seed: int = 7) -> dict:
                                 qualifiers={"locus_tag": [f"TEST_{i:04d}"], "gene": [f"tst{chr(64 + i)}"],
                                             "product": [f"test protein {i}"], "transl_table": ["11"]}))
     ref = "".join(g)
-    # mutations: SNP at codon position 1 avoiding stops/synonymous; 1-bp deletion
-    old = ref[SNP_POS - 1]
-    new = next(b for b in "ACGT" if b != old)
-    mut = ref[:SNP_POS - 1] + new + ref[SNP_POS:]
-    mut = mut[:DEL_POS - 1] + mut[DEL_POS:]
+    mut = ref
+    planted = {}
+    for kind, pos in sorted(mutations, key=lambda m: -m[1]):   # right to left keeps coordinates valid
+        if kind == "SNP":
+            new = next(b for b in "ACGT" if b != ref[pos - 1])
+            mut = mut[:pos - 1] + new + mut[pos:]
+            planted[(kind, pos)] = new
+        else:
+            mut = mut[:pos - 1] + mut[pos:]
+            planted[(kind, pos)] = ""
     rec = SeqRecord(Seq(ref), id="TESTCHR", name="TESTCHR", description="breseqy self-test genome",
                     annotations={"molecule_type": "DNA", "topology": "linear"}, features=feats)
     d.mkdir(parents=True, exist_ok=True)
-    gbk = d / "selftest_reference.gbk"
+    gbk = d / f"{prefix}_reference.gbk"
     SeqIO.write(rec, gbk, "genbank")
     # paired 150-bp reads, ~40x, no errors
-    r1, r2 = d / "selftest_R1.fastq", d / "selftest_R2.fastq"
+    r1, r2 = d / f"{prefix}_R1.fastq", d / f"{prefix}_R2.fastq"
     n_pairs = int(len(mut) * 40 / 300)
     q = "I" * 150
     with open(r1, "w") as f1, open(r2, "w") as f2:
@@ -86,7 +93,8 @@ def make_test_data(d: Path, seed: int = 7) -> dict:
             f = mut[s:s + frag]
             f1.write(f"@p{k}/1\n{f[:150]}\n+\n{q}\n")
             f2.write(f"@p{k}/2\n{_rc(f[-150:])}\n+\n{q}\n")
-    return {"reference": gbk, "reads": [r1, r2], "snp": (SNP_POS, new), "del": DEL_POS}
+    return {"reference": gbk, "reads": [r1, r2], "planted": planted,
+            "snp": (SNP_POS, planted.get(("SNP", SNP_POS))), "del": DEL_POS}
 
 
 def run_selftest(engine: Engine, out_dir: str | Path | None = None, progress=None) -> SelfTestResult:

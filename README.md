@@ -6,7 +6,23 @@ each mutation falls in its gene and protein.
 
 See [PROJECT_PROMPT.md](PROJECT_PROMPT.md) for the full spec and milestones.
 
-## Status: Milestone 5 — protein domains
+## Status: Milestone 6 — batches and comparisons
+
+- **Queue tab:** *Add batch of samples…* picks read files or a whole folder and groups them
+  into samples automatically (R1/R2 mates, multiple lanes), using the reference and
+  options from the New run tab. Samples run one after another, each followed by its
+  breseqy report. Start, pause after the current sample, cancel, reorder, remove, run
+  again. The queue is saved (`~/Library/breseqy/queue.json`) and resumes after quitting.
+- **Compare:** when a batch finishes it is compared automatically (or use the Compare tab,
+  or *Compare selected…*). `comparison.html` shows genes changed in more than one sample
+  (parallel hits, even when the exact changes differ), a sample × change matrix with read
+  frequencies linking to each sample's cards, filters (hide changes in every sample,
+  hide group 4), `comparison.tsv`, and breseq's own `gdtools COMPARE` table with proper
+  sample names.
+- CLI: `python -m breseqy.report.compare OUT RUN1 RUN2 … [--names a,b] [-r ref.gbk]`,
+  or `breseqy.app/Contents/MacOS/breseqy --compare …`.
+
+## Milestone 5 — protein domains
 
 Protein cartoons now show a **domain track**: Pfam/SMART/CDD domains and repeats,
 signal peptides, transmembrane helices, coiled coils, disordered regions, plus

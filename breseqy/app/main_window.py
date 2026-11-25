@@ -13,7 +13,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QFontDatabase, QKeySequence
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
-    QPushButton, QScrollArea, QSpinBox, QSplitter, QToolButton, QVBoxLayout,
+    QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget, QToolButton, QVBoxLayout,
     QWidget,
 )
 
@@ -26,6 +26,8 @@ from breseqy.engine.runner import BreseqRun, RunConfig
 from breseqy.engine.schema import load_schema
 from breseqy.app.preferences import PreferencesDialog, ask_interpro_once, load_interpro
 from breseqy.app.report_worker import run_in_thread, start_report
+from breseqy.app.compare_tab import CompareTab
+from breseqy.app.queue_tab import QueueTab
 from breseqy.report.reference import find_run_reference
 
 REF_FILTER = "Reference genomes (*.gbk *.gb *.gbff *.genbank *.gff *.gff3 *.fasta *.fa *.fna);;All files (*)"
@@ -165,6 +167,10 @@ class MainWindow(QMainWindow):
 
         ctl = QHBoxLayout()
         ctl.addWidget(self.run_btn)
+        self.queue_btn = QPushButton("Add to queue")
+        self.queue_btn.setToolTip("Run later, after the samples already in the queue")
+        self.queue_btn.clicked.connect(lambda: (self.queue_tab._add_current(), self.tabs.setCurrentWidget(self.queue_tab)))
+        ctl.addWidget(self.queue_btn)
         ctl.addWidget(self.cancel_btn)
         ctl.addWidget(self.open_btn)
         ctl.addWidget(self.breseq_btn)
@@ -187,7 +193,13 @@ class MainWindow(QMainWindow):
         bl2.addWidget(self.log, 1)
 
         split = QSplitter(Qt.Vertical)
-        split.addWidget(form_scroll)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(form_scroll, "New run")
+        self.queue_tab = QueueTab(self)
+        self.compare_tab = CompareTab(self)
+        self.tabs.addTab(self.queue_tab, "Queue")
+        self.tabs.addTab(self.compare_tab, "Compare")
+        split.addWidget(self.tabs)
         split.addWidget(bottom)
         split.setStretchFactor(0, 4)
         split.setStretchFactor(1, 1)
@@ -394,6 +406,9 @@ class MainWindow(QMainWindow):
         argv[0] = "breseq"
         self.command.setPlainText(" ".join(shlex.quote(a) for a in argv))
 
+    def interpro_settings(self):
+        return load_interpro(self.prefs)
+
     def _set_running(self, running: bool) -> None:
         for w in (self.refs, self.reads, self.name, self.output, self.threads,
                   self.basic, self.advanced, self.adv_reset, self.run_btn):
@@ -498,6 +513,11 @@ class MainWindow(QMainWindow):
 
     # ---- actions -------------------------------------------------------
     def _start(self) -> None:
+        if self.queue_tab.runner.is_running():
+            QMessageBox.information(self, "Queue is running",
+                                    "The queue is running a sample. Use “Add to queue” to run this after it, "
+                                    "or pause the queue first.")
+            return
         cfg = self._config()
         problems = cfg.validate()
         if problems:
@@ -562,6 +582,8 @@ class MainWindow(QMainWindow):
 
     def _on_finished(self, code: int, status: str) -> None:
         self._set_running(False)
+        if self.queue_tab.runner.active:
+            self.queue_tab.runner._next()   # the queue was waiting for this run
         self.progress.setRange(0, 1)
         self.progress.setValue(1 if status == "ok" else 0)
         out = Path(self.run.config.output_dir)
@@ -657,6 +679,18 @@ class MainWindow(QMainWindow):
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(index)))
 
     def closeEvent(self, e) -> None:
+        qr = self.queue_tab.runner
+        if qr.is_running():
+            ans = QMessageBox.question(self, "The queue is running",
+                                       "Stop the current sample and quit? It will resume next time you start "
+                                       "the queue.")
+            if ans != QMessageBox.Yes:
+                e.ignore()
+                return
+            if qr.run:
+                qr.run.cancel()
+                qr.run.proc.waitForFinished(8000)
+            self.queue_tab.queue.update(qr.current, status="queued", message="stopped when breseqy quit")
         if self.run and self.run.is_running():
             ans = QMessageBox.question(self, "breseq is still running",
                                        "Stop breseq and quit?")
