@@ -414,15 +414,95 @@ def draw_protein(svg: Svg, h: GeneHit, ref: Reference, y: float) -> float:
             svg.text(tx, by - 25, lab, 10, anchor="middle", weight="bold", fill=col)
         elif k == "amplified":
             svg.text(x(ref_len / 2), by + 11, pc.detail, 10, anchor="middle", weight="bold", fill=INK)
+    ay = by + bh
+    if h.domains:
+        ay = _domain_track(svg, h, x, ref_len, by + bh + 6)
+    elif h.domain_status in ("error", "pending"):
+        svg.text(X1, by + bh + 26, "protein features: InterPro " + ("still running" if h.domain_status == "pending"
+                 else "lookup failed"), 9, anchor="end", fill=MUTED, italic=True)
     # axis
     step = nice_step(axis_len, 8)
     t = step
     while t <= axis_len:
-        svg.line(x(t), by + bh, x(t), by + bh + 3, stroke="#9a9a9a")
-        svg.text(x(t), by + bh + 13, f"{t:,.0f}", 9, anchor="middle", fill=MUTED)
+        svg.line(x(t), ay, x(t), ay + 3, stroke="#9a9a9a")
+        svg.text(x(t), ay + 13, f"{t:,.0f}", 9, anchor="middle", fill=MUTED)
         t += step
-    svg.text(x(1), by + bh + 13, "1", 9, anchor="middle", fill=MUTED)
-    return by + bh + 22
+    svg.text(x(1), ay + 13, "1", 9, anchor="middle", fill=MUTED)
+    if h.domains:
+        srcs = sorted({f.source for f in h.domains})
+        fam = f"Family: {h.families[0]}. " if h.families else ""
+        svg.text(X0, ay + 28, f"{fam}Protein features from {', '.join(srcs)}. Hover for details.", 9,
+                 fill="#9a9a9a")
+        return ay + 34
+    return ay + 22
+
+
+DOMAIN_PALETTE = ["#4e79a7", "#59a14f", "#b07aa1", "#76b7b2", "#9c755f", "#edc948", "#e15759", "#bab0ac",
+                  "#86bcb6", "#d37295"]
+SIGNAL_COLOR = "#f28e2b"
+TM_COLOR = "#3d3d3d"
+SITE_COLOR = "#c0392b"
+
+
+def _feature_tip(f) -> str:
+    ids = " · ".join(x for x in (f"{f.source} {f.accession}".strip(), f"InterPro {f.entry}" if f.entry else "") if x)
+    desc = f.description if f.description and f.description != f.name else ""
+    return f"{f.name}" + (f"\n{desc}" if desc else "") + f"\nresidues {f.start}–{f.end}" + (f"\n{ids}" if ids else "")
+
+
+def _domain_track(svg: Svg, h: GeneHit, x, ref_len: int, ty: float) -> float:
+    """Domains / signal peptide / TM helices / sites under the protein bar."""
+    th = 12
+    svg.line(x(1), ty + th / 2, x(ref_len + 1), ty + th / 2, stroke="#c8c8c8", sw=1)
+    colors: dict[str, str] = {}
+    for f in h.domains:
+        a, b = max(1, f.start), min(ref_len, f.end)
+        if b < a:
+            continue
+        xa, xb = x(a), x(b + 1)
+        tip = _feature_tip(f)
+        if f.kind in ("domain", "repeat"):
+            key = f.entry or f.accession or f.name
+            col = colors.setdefault(key, DOMAIN_PALETTE[len(colors) % len(DOMAIN_PALETTE)])
+            svg.rect(xa, ty, max(xb - xa, 2), th, fill=col, stroke="white", sw=0.5, rx=3, title=tip, opacity=0.9)
+            lab = f.name
+            if text_w(lab, 8.5) < xb - xa - 4:
+                svg.text((xa + xb) / 2, ty + 9, lab, 8.5, anchor="middle", fill="white", weight="bold", title=tip)
+        elif f.kind == "signal":
+            svg.rect(xa, ty, max(xb - xa, 2), th, fill=SIGNAL_COLOR, stroke="white", sw=0.5, rx=2, title=tip)
+            if xb - xa > 16:
+                svg.text((xa + xb) / 2, ty + 9, "SP", 8.5, anchor="middle", fill="white", weight="bold", title=tip)
+        elif f.kind == "tm":
+            svg.rect(xa, ty - 2, max(xb - xa, 2.5), th + 4, fill=TM_COLOR, title=tip)
+        elif f.kind == "site":
+            xm = (xa + xb) / 2
+            svg.poly([(xm - 4, ty + th + 7), (xm + 4, ty + th + 7), (xm, ty + th + 1)], fill=SITE_COLOR, title=tip)
+        elif f.kind == "disorder":
+            svg.line(xa, ty + th + 3, xb, ty + th + 3, stroke="#9a9a9a", sw=2, dash="2,2")
+            svg.rect(xa, ty + th, xb - xa, 6, fill="#ffffff", opacity=0.01, title=tip)
+        elif f.kind == "coil":
+            svg.line(xa, ty + th + 3, xb, ty + th + 3, stroke="#8e44ad", sw=2)
+            svg.rect(xa, ty + th, xb - xa, 6, fill="#ffffff", opacity=0.01, title=tip)
+    # fade what the mutation removes
+    pc = h.protein
+    lost_from = None
+    if pc.kind in ("deleted", "start_lost"):
+        lost_from = 1
+    elif pc.kind == "nonsense":
+        lost_from = (pc.new_len or 0) + 1
+    elif pc.kind == "interrupted":
+        lost_from = (pc.new_len or 0) + 1
+    elif pc.kind in ("frameshift", "partial_deletion"):
+        lost_from = pc.aa_start or 1
+    if lost_from and lost_from <= ref_len:
+        svg.rect(x(lost_from), ty - 3, x(ref_len + 1) - x(lost_from), th + 12, fill="#ffffff", opacity=0.72)
+    if pc.kind == "inframe_deletion" and pc.aa_start:
+        svg.rect(x(pc.aa_start), ty - 3, x((pc.aa_end or pc.aa_start) + 1) - x(pc.aa_start), th + 12,
+                 fill="#ffffff", opacity=0.72)
+    if pc.aa_start and pc.kind in ("missense", "synonymous", "inframe_insertion"):
+        xm = x(pc.aa_start)
+        svg.line(xm, ty - 6, xm, ty + th + 2, stroke=RED if pc.kind != "synonymous" else MUTED, sw=1, dash="2,2")
+    return ty + th + 10
 
 
 def _octagon(cx, cy, r):

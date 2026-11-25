@@ -24,6 +24,7 @@ from breseqy.engine.inputs import INFO, preflight
 from breseqy.engine.locate import Engine, EngineNeedsSetup, EngineNotFound, find_engine, install_engine
 from breseqy.engine.runner import BreseqRun, RunConfig
 from breseqy.engine.schema import load_schema
+from breseqy.app.preferences import PreferencesDialog, ask_interpro_once, load_interpro
 from breseqy.app.report_worker import run_in_thread, start_report
 from breseqy.report.reference import find_run_reference
 
@@ -311,6 +312,10 @@ class MainWindow(QMainWindow):
         a.triggered.connect(self._report_existing_dialog)
         m.addAction(a)
         m.addSeparator()
+        a = QAction("Preferences…", self, shortcut=QKeySequence.Preferences)
+        a.setMenuRole(QAction.PreferencesRole)
+        a.triggered.connect(lambda: PreferencesDialog(self.prefs, self).exec())
+        m.addAction(a)
         a = QAction("Reset All Options to Defaults", self)
         a.triggered.connect(self._reset_options)
         m.addAction(a)
@@ -614,7 +619,9 @@ class MainWindow(QMainWindow):
                 self.progress.setValue(i)
             self.stage.setText(f"Making the report: {msg}")
 
-        self._report_thread = start_report(self, run_dir, reference, progress, self._report_done, self._report_failed)
+        ask_interpro_once(self, self.prefs)
+        self._report_thread = start_report(self, run_dir, reference, progress, self._report_done, self._report_failed,
+                                           interpro=load_interpro(self.prefs))
 
     def _report_done(self, res) -> None:
         self.progress.setRange(0, 1)

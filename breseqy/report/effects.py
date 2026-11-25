@@ -43,6 +43,10 @@ class GeneHit:
     distance: int | None = None   # for promoter/upstream/downstream
     protein: ProteinChange | None = None
     fraction: float | None = None  # fraction of gene affected (spans)
+    domains: list = field(default_factory=list)       # ProteinFeature list (milestone 5)
+    families: list = field(default_factory=list)
+    domain_status: str = ""
+    domain_note: str = ""
 
 
 @dataclass
@@ -584,6 +588,9 @@ def build_mc_event(mc: GDItem, ref: Reference) -> Event:
 # ------------------------------------------------------------ sentences
 def describe(ev: Event, ref: Reference) -> tuple[str, str]:
     title, sentence = _describe(ev, ref)
+    notes = [h.domain_note for h in ev.genes if h.domain_note]
+    if notes:
+        sentence += " " + " ".join(dict.fromkeys(notes[:2]))
     summ = ev.extra.get("expression_summary")
     if summ:
         sentence += f" Possible effects on nearby genes: it {summ} (see the inserted-DNA diagram)."

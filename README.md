@@ -6,7 +6,23 @@ each mutation falls in its gene and protein.
 
 See [PROJECT_PROMPT.md](PROJECT_PROMPT.md) for the full spec and milestones.
 
-## Status: Milestone 4 — a Mac app you can share
+## Status: Milestone 5 — protein domains
+
+Protein cartoons now show a **domain track**: Pfam/SMART/CDD domains and repeats,
+signal peptides, transmembrane helices, coiled coils, disordered regions, plus
+annotations from your own GenBank file (e.g. `misc_feature` notes such as
+"signal peptide" or "6-heme cytochrome", tied to genes by `locus_tag`, which take
+priority). Sentences say which domains a change hits, keeps or removes.
+
+- **Opt-in** (Preferences, ⌘, — asked once at the first report): looks up precomputed
+  InterPro results by the protein's **MD5 checksum only** (InterPro Matches API,
+  `POST https://www.ebi.ac.uk/interpro/matches/api/matches`, ~1 s for 100 proteins).
+- **Optional email:** proteins not yet in InterPro are sent to InterProScan
+  (EBI requires an email; sequences are sent; 1–5 min each, up to the wait you set).
+- Results are cached in `~/Library/breseqy/interpro_cache/` (one file per protein).
+- CLI: `python -m breseqy.report RUN --interpro [--email you@lab.edu]`.
+
+## Milestone 4 — a Mac app you can share
 
 ```bash
 packaging/make_app.sh          # builds, signs (ad-hoc) and zips the app

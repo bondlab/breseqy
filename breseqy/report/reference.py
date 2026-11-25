@@ -10,6 +10,8 @@ from urllib.parse import unquote
 
 FEATURE_TYPES = {"CDS", "fCDS", "rRNA", "tRNA", "ncRNA", "tmRNA", "misc_RNA",
                  "repeat_region", "mobile_element", "gene"}
+PROTEIN_NOTE_TYPES = {"misc_feature", "misc_binding", "sig_peptide", "mat_peptide", "transit_peptide",
+                      "Region", "Site", "region", "binding_site", "transmembrane"}
 COMP = str.maketrans("ACGTNacgtnRYKMSWBDHVrykmswbdhv", "TGCANtgcanYRMKSWVHDByrmkswvhdb")
 _AA = "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG"
 CODON = {a + b + c: _AA[i] for i, (a, b, c) in
@@ -93,6 +95,8 @@ class Reference:
     features: dict[str, list[Feature]] = field(default_factory=dict)
     lengths: dict[str, int] = field(default_factory=dict)
     aliases: dict[str, str] = field(default_factory=dict)  # alt ids -> seq_id
+    # protein-level annotations from the reference file: (seq_id, locus_tag) -> [(start, end, note, type)]
+    protein_notes: dict[tuple[str, str], list[tuple[int, int, str, str]]] = field(default_factory=dict)
 
     def resolve(self, seq_id: str) -> str:
         return seq_id if seq_id in self.lengths else self.aliases.get(seq_id, seq_id)
@@ -122,6 +126,19 @@ class Reference:
             if key in (f.locus_tag, f.name):
                 return f
         return None
+
+    def protein_notes_for(self, f: Feature) -> list[tuple[int, int, str, str]]:
+        """Reference-file annotations of f, converted to residue numbers."""
+        out = []
+        for a, b, note, typ in self.protein_notes.get((f.seq_id, f.locus_tag), []):
+            if f.wraps:
+                continue
+            if f.strand > 0:
+                r1, r2 = (a - f.start) // 3 + 1, (b - f.start) // 3 + 1
+            else:
+                r1, r2 = (f.end - b) // 3 + 1, (f.end - a) // 3 + 1
+            out.append((max(1, r1), r2, note, typ))
+        return out
 
     def cds_sequence(self, f: Feature) -> str:
         dna = self.subseq(f.seq_id, f.start, f.end)
@@ -263,6 +280,15 @@ def load_genbank(path: str | Path) -> Reference:
                 ref.aliases[alt] = sid
         feats = ref.features.setdefault(sid, [])
         for f in rec.features:
+            if f.type in PROTEIN_NOTE_TYPES:
+                q = f.qualifiers
+                note = (q.get("note") or q.get("bound_moiety") or q.get("product") or q.get("standard_name")
+                        or [f.type])[0]
+                tag = q.get("locus_tag", [""])[0]
+                if tag:
+                    ref.protein_notes.setdefault((sid, tag), []).append(
+                        (int(f.location.start) + 1, int(f.location.end), note, f.type))
+                continue
             if f.type not in FEATURE_TYPES:
                 continue
             q = f.qualifiers

@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "A friendly Mac front end and graphical mutation report for breseq"
 requires-python = ">=3.11"
 license = { text = "GPL-2.0-or-later" }
-dependencies = ["PySide6>=6.6", "PyYAML", "biopython", "matplotlib", "jinja2"]
+dependencies = ["PySide6>=6.6", "PyYAML", "biopython", "jinja2", "certifi"]
 
 [project.scripts]
 breseqy = "breseqy.__main__:main"

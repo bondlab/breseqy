@@ -17,6 +17,7 @@ from breseqy import __version__
 from breseqy.report.draw import CATEGORY_COLORS, SEVERITY_COLORS, event_svg, overview_svg
 from breseqy.report.effects import CATEGORY_LABELS, SEVERITY_ORDER, Event, build_events
 from breseqy.report.gd import parse_gd
+from breseqy.report.proteins import InterProSettings, annotate_events
 from breseqy.report.reference import Reference, find_run_reference, load_reference
 
 TEMPLATES = Path(__file__).resolve().parent / "templates"
@@ -91,7 +92,7 @@ def _relpath(target: Path, start: Path) -> str:
 
 def build_report(run: str | Path, reference: str | Path | None = None, out_dir: str | Path | None = None,
                  png: bool = True, pdf: bool = True, include_rejected: bool = False,
-                 freq_cutoff: float = 0.30,
+                 freq_cutoff: float = 0.30, interpro: InterProSettings | None = None,
                  progress: Callable[[str, int, int], None] | None = None) -> ReportResult:
     def step(msg, i, n):
         if progress:
@@ -113,6 +114,25 @@ def build_report(run: str | Path, reference: str | Path | None = None, out_dir: 
     step("Working out effects on genes and proteins", 1, 4)
     muts, other = build_events(gd, ref, include_rejected=include_rejected)
     muts = rank_events(muts)
+    interpro = interpro or InterProSettings()
+    step("Protein domains" + (" (InterPro)" if interpro.online else ""), 2, 4)
+    psum = annotate_events(muts + other, ref, interpro,
+                           progress=lambda m, i, n: step(m, i, n) if progress else None)
+    st = psum["statuses"]
+    if interpro.online and psum["proteins"]:
+        got = st.get("found", 0) + st.get("computed", 0)
+        msg = f"Protein features from InterPro for {got} of {sum(st.values())} affected proteins."
+        if st.get("not_found"):
+            msg += (f" {st['not_found']} protein(s) aren't in InterPro yet; add an email address in "
+                    "Preferences to analyse them with InterProScan." if not interpro.email else "")
+        if st.get("pending"):
+            msg += f" {st['pending']} InterProScan job(s) still running; rebuild the report later to include them."
+        if st.get("error"):
+            msg += f" Lookup failed for {st['error']} (no internet?)."
+        notes.append(msg)
+    elif psum["proteins"]:
+        notes.append("Protein domains from InterPro are off (Preferences › Look up protein domains online). "
+                     "Only annotations in the reference file are shown.")
     poly = _polymorphism_mode(files.summary) or any(e.frequency < 0.999 for e in muts)
 
     out = Path(out_dir).expanduser() if out_dir else files.root / "breseqy_report"
@@ -273,12 +293,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-png", action="store_true")
     ap.add_argument("--no-pdf", action="store_true")
     ap.add_argument("--include-rejected", action="store_true", help="also draw rejected (marginal) evidence")
+    ap.add_argument("--interpro", action="store_true",
+                    help="look up protein domains online at EBI InterPro (sends MD5 checksums of affected proteins)")
+    ap.add_argument("--email", default="",
+                    help="with --interpro: also run InterProScan jobs for unknown proteins (sends their sequences)")
     ap.add_argument("--min-frequency", type=float, default=30,
                     help="polymorphism mode: initially hide mutations below this %% of reads (default 30)")
     a = ap.parse_args(argv)
     try:
         res = build_report(a.run, a.reference, a.out, png=not a.no_png, pdf=not a.no_pdf,
                            include_rejected=a.include_rejected, freq_cutoff=a.min_frequency / 100,
+                           interpro=InterProSettings(online=a.interpro, email=a.email),
                            progress=lambda m, i, n: print(f"  {m}", file=sys.stderr) if i in (0, 1) or m == "Done" else None)
     except ReportError as exc:
         print(f"error: {exc}", file=sys.stderr)
