@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ sample }} · breseqy report</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --ink: #1d1f23; --muted: #646b75; --line: #dfe2e7;
+    --accent: #3b6fb6; --chip: #eef1f5; --paper: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #16181c; --panel: #1f2228; --ink: #e8eaed; --muted: #a0a7b1; --line: #343842;
+            --accent: #7ea6e0; --chip: #2a2e36; --paper: #ffffff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  header.top { background: var(--panel); border-bottom: 1px solid var(--line); padding: 22px 32px 18px; }
+  header.top h1 { margin: 0 0 4px; font-size: 24px; }
+  header.top .meta { color: var(--muted); font-size: 13px; word-break: break-all; }
+  header.top .links a { margin-right: 14px; }
+  main { max-width: 1060px; margin: 0 auto; padding: 18px 16px 60px; }
+  section { margin-top: 26px; }
+  h2 { font-size: 18px; margin: 0 0 10px; }
+  a { color: var(--accent); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .paper { background: var(--paper); border-radius: 6px; overflow-x: auto; }
+  .paper svg { display: block; width: 100%; height: auto; min-width: 640px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 12px; }
+  .chip { border: 1px solid var(--line); background: var(--chip); color: var(--ink); border-radius: 999px;
+          padding: 3px 11px; font-size: 13px; cursor: pointer; user-select: none; }
+  .chip .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; }
+  .chip.off { opacity: .4; text-decoration: line-through; }
+  .notes { border-left: 4px solid #d68910; }
+  .headline { border-left: 4px solid #c0392b; }
+  .headline ul { margin: 2px 0 6px; padding-left: 20px; }
+  .hgroup { margin-top: 8px; font-weight: 600; font-size: 14px; }
+  .muted { color: var(--muted); }
+  .freqbox { border-left: 4px solid #7f3c8d; }
+  .freqrow { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; }
+  .freqrow input[type=range] { width: 220px; }
+  .freqrow input[type=number] { width: 64px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line);
+                                background: var(--panel); color: var(--ink); }
+  .tier { display: inline-block; min-width: 20px; text-align: center; border-radius: 6px; color: #fff;
+          font-size: 12px; font-weight: 700; padding: 0 5px; }
+  .tier.t1 { background: #c0392b; } .tier.t2 { background: #d68910; }
+  .tier.t3 { background: #7f8c8d; } .tier.t4 { background: #a9a9a9; }
+  h3.tierhead { margin: 26px 0 4px; font-size: 16px; }
+  .hl.hidden, .tierhead.hidden { display: none; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { cursor: pointer; white-space: nowrap; color: var(--muted); font-weight: 600; position: sticky; top: 0;
+       background: var(--panel); }
+  th.sorted-asc::after { content: " ▲"; } th.sorted-desc::after { content: " ▼"; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  tr.hidden, .card.hidden { display: none; }
+  .tablewrap { max-height: 460px; overflow: auto; }
+  .sev { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-left-width: 6px; border-radius: 10px;
+          padding: 14px 16px 12px; margin: 14px 0; }
+  .card h3 { margin: 0; font-size: 17px; }
+  .card .sub { color: var(--muted); font-size: 13px; margin: 2px 0 8px; }
+  .card .sentence { margin: 0 0 10px; }
+  .card .note { color: var(--muted); font-size: 13px; margin: -4px 0 8px; }
+  .card .actions { font-size: 13px; margin-top: 8px; }
+  .card .actions a { margin-right: 14px; }
+  .badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; color: #fff;
+           margin-right: 6px; vertical-align: 2px; }
+  input[type=search] { width: 260px; max-width: 100%; padding: 6px 10px; border-radius: 8px;
+                       border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
+  footer { color: var(--muted); font-size: 12.5px; margin-top: 40px; }
+  @media (max-width: 640px) { header.top { padding: 16px; } th:nth-child(5), td:nth-child(5) { display: none; } }
+  @media print { .chips, input[type=search], .tablewrap { display: none; } .card { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>{{ sample }}</h1>
+  <div class="meta">
+    {{ mutations|length }} mutation{{ "" if mutations|length == 1 else "s" }} predicted by breseq
+    {% if other %}· {{ other|length }} other evidence item{{ "" if other|length == 1 else "s" }}{% endif %}
+    · reference {{ reference }}{% if program %} · {{ program }}{% endif %}
+  </div>
+  <div class="meta links" style="margin-top:6px">
+    {% if breseq_index %}<a href="{{ breseq_index }}">breseq's own results page</a>{% endif %}
+    {% if pdf_name %}<a href="{{ pdf_name }}">All figures (PDF)</a>{% endif %}
+    <a href="mutations.tsv">Table (TSV for Excel)</a>
+  </div>
+</header>
+<main>
+
+{% if notes %}
+<section class="panel notes">
+  <strong>Notes</strong>
+  <ul>{% for n in notes %}<li>{{ n }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+
+{% if poly %}
+<section class="panel freqbox" id="freqbox">
+  <strong>Mixed population (polymorphism mode)</strong>
+  <div class="freqrow">
+    <label for="freq">Hide mutations found in fewer than</label>
+    <input type="range" id="freq" min="0" max="100" step="1" value="{{ (freq_cutoff * 100)|round|int }}">
+    <input type="number" id="freqnum" min="0" max="100" step="1" value="{{ (freq_cutoff * 100)|round|int }}"> % of reads
+    <span id="freqcount" class="muted"></span>
+  </div>
+</section>
+{% endif %}
+
+{% set headlines = mutations | selectattr("extra.headline") | list %}
+{% if headlines %}
+<section class="panel headline" id="headline">
+  <strong>Changes most likely to matter</strong>
+  {% for tier in [1, 2] %}
+    {% set group = headlines | selectattr("extra.tier", "equalto", tier) | list %}
+    {% if group %}
+    <div class="hgroup">{{ tiers[tier] }}</div>
+    <ul>
+    {% for e in group %}<li class="hl" data-freq="{{ e.frequency }}"><a href="#card-{{ e.key }}">{{ e.title }}</a> — {{ e.extra.tier_reason }}{% if e.frequency < 0.999 %} <span class="muted">({{ "%.0f%%"|format(e.frequency * 100) }})</span>{% endif %}</li>{% endfor %}
+    </ul>
+    {% endif %}
+  {% endfor %}
+  <div class="muted" id="hlmore"></div>
+</section>
+{% endif %}
+
+<section>
+  <h2>Where the mutations are</h2>
+  <div class="paper">{{ overview | safe }}</div>
+</section>
+
+<section>
+  <h2>All mutations</h2>
+  <div class="chips" id="chips">
+    {% for cat, n in counts %}
+    <span class="chip" data-cat="{{ cat }}"><span class="dot" style="background:{{ category_colors[cat] }}"></span>{{ category_labels[cat] }} ({{ n }})</span>
+    {% endfor %}
+    <input type="search" id="q" placeholder="Search genes, products, positions…">
+  </div>
+  <div class="panel tablewrap">
+  <table id="tbl">
+    <thead><tr>
+      <th data-k="tier" data-type="num">Group</th><th data-k="pos" data-type="num">Position</th><th data-k="cat">Type</th><th data-k="change">Change</th>
+      <th data-k="title">Effect</th><th data-k="gene">Gene(s)</th><th data-k="sev" data-type="num">Impact</th>
+      <th data-k="freq" data-type="num">Freq.</th>
+    </tr></thead>
+    <tbody>
+    {% for e in mutations %}
+    <tr data-cat="{{ e.category }}" data-tier="{{ loop.index }}" data-pos="{{ e.extra.rank[2] }}" data-sev="{{ severity_order[e.severity] }}"
+        data-freq="{{ e.frequency }}" data-text="{{ (e.title ~ ' ' ~ e.sentence ~ ' ' ~ e.gene_names())|lower }}">
+      <td><span class="tier t{{ e.extra.tier }}">{{ e.extra.tier }}</span></td>
+      <td class="num"><a href="#card-{{ e.key }}">{{ e.seq_id }}:{{ e.start|commas }}</a></td>
+      <td>{{ e.category_label }}</td>
+      <td>{{ e.change }}</td>
+      <td>{{ e.title }}</td>
+      <td>{{ e.gene_names() }}</td>
+      <td><span class="sev" style="background:{{ severity_colors[e.severity] }}"></span>{{ e.severity }}</td>
+      <td class="num">{{ "%.0f%%"|format(e.frequency * 100) }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="cards">
+  <h2>Mutation details</h2>
+  {% for tier, label in tiers.items() %}
+    {% set group = mutations | selectattr("extra.tier", "equalto", tier) | list %}
+    {% if group %}
+    <h3 class="tierhead"><span class="tier t{{ tier }}">{{ tier }}</span> {{ label }} ({{ group|length }})</h3>
+    {% for e in group %}{% include "card.html.j2" %}{% endfor %}
+    {% endif %}
+  {% endfor %}
+</section>
+
+{% if other %}
+<section id="other">
+  <h2>Other evidence breseq couldn't assign to a mutation</h2>
+  <p style="color:var(--muted);margin-top:-4px">These are new junctions and missing-coverage regions that breseq
+  found but did not turn into a mutation call. breseqy groups pairs of junctions that look like an insertion
+  sequence (IS) jumping into a new site, and junctions that look like deletions. Treat these as leads to
+  check, not confirmed mutations.</p>
+  {% if overview_other %}<div class="paper">{{ overview_other | safe }}</div>{% endif %}
+  {% for e in other %}{% include "card.html.j2" %}{% endfor %}
+</section>
+{% endif %}
+
+<footer>
+  Made with breseqy {{ version }} on {{ created }} from {{ run_dir }}.<br>
+  Mutations predicted by breseq. If you use these results please cite: Deatherage DE, Barrick JE (2014)
+  Identification of mutations in laboratory-evolved microbes from next-generation sequencing data using breseq.
+  <i>Methods Mol. Biol.</i> 1151:165–188.
+</footer>
+</main>
+<script>
+(function () {
+  const rows = Array.from(document.querySelectorAll('#tbl tbody tr'));
+  const cardOf = r => document.getElementById(r.querySelector('a').getAttribute('href').slice(1));
+  const off = new Set();
+  const q = document.getElementById('q');
+  const freq = document.getElementById('freq'), freqnum = document.getElementById('freqnum');
+  const HL_MAX = {{ headline_max }};
+  function cutoff() { return freq ? (parseFloat(freq.value) || 0) / 100 : 0; }
+  function apply() {
+    const term = (q.value || '').trim().toLowerCase(), c = cutoff();
+    let shown = 0;
+    rows.forEach(r => {
+      const lowFreq = parseFloat(r.dataset.freq) < c - 1e-9;
+      const hide = off.has(r.dataset.cat) || lowFreq || (term && !r.dataset.text.includes(term));
+      r.classList.toggle('hidden', hide);
+      const card = cardOf(r); if (card) card.classList.toggle('hidden', hide);
+      if (!hide) shown++;
+    });
+    document.querySelectorAll('#cards h3.tierhead').forEach(h => {
+      let n = h.nextElementSibling, any = false;
+      while (n && n.classList.contains('card')) { if (!n.classList.contains('hidden')) any = true; n = n.nextElementSibling; }
+      h.classList.toggle('hidden', !any);
+    });
+    document.querySelectorAll('#other .card').forEach(card => {
+      card.classList.toggle('hidden', parseFloat(card.dataset.freq) < c - 1e-9);
+    });
+    let listed = 0, extra = 0;
+    document.querySelectorAll('#headline li.hl').forEach(li => {
+      const ok = parseFloat(li.dataset.freq) >= c - 1e-9;
+      const show = ok && listed < HL_MAX;
+      if (show) listed++; else if (ok) extra++;
+      li.classList.toggle('hidden', !show);
+    });
+    document.querySelectorAll('#headline .hgroup').forEach(g => {
+      const ul = g.nextElementSibling;
+      g.classList.toggle('hidden', !ul.querySelector('li:not(.hidden)'));
+      ul.classList.toggle('hidden', !ul.querySelector('li:not(.hidden)'));
+    });
+    const more = document.getElementById('hlmore');
+    if (more) more.textContent = extra ? `…and ${extra} more in the list below.` : '';
+    const fc = document.getElementById('freqcount');
+    if (fc) fc.textContent = `showing ${shown} of ${rows.length} mutations`;
+  }
+  document.querySelectorAll('#chips .chip').forEach(ch => ch.addEventListener('click', () => {
+    const k = ch.dataset.cat; off.has(k) ? off.delete(k) : off.add(k);
+    ch.classList.toggle('off', off.has(k)); apply();
+  }));
+  q.addEventListener('input', apply);
+  if (freq) {
+    freq.addEventListener('input', () => { freqnum.value = freq.value; apply(); });
+    freqnum.addEventListener('input', () => { freq.value = Math.max(0, Math.min(100, freqnum.value || 0)); apply(); });
+  }
+  document.querySelectorAll('#tbl th').forEach((th, col) => th.addEventListener('click', () => {
+    const k = th.dataset.k, num = th.dataset.type === 'num';
+    const asc = !th.classList.contains('sorted-asc');
+    document.querySelectorAll('#tbl th').forEach(t => t.classList.remove('sorted-asc', 'sorted-desc'));
+    th.classList.add(asc ? 'sorted-asc' : 'sorted-desc');
+    const val = r => num ? parseFloat(r.dataset[k]) : r.children[col].textContent.toLowerCase();
+    const body = document.querySelector('#tbl tbody');
+    rows.slice().sort((a, b) => (val(a) > val(b) ? 1 : val(a) < val(b) ? -1 : 0) * (asc ? 1 : -1))
+        .forEach(r => body.appendChild(r));
+  }));
+  apply();
+})();
+</script>
+</body>
+</html>

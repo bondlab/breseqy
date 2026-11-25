@@ -1,0 +1,19 @@
+<article class="card" id="card-{{ e.key }}" data-freq="{{ e.frequency }}" style="border-left-color:{{ category_colors[e.category] }}">
+  <h3>{{ e.title }}</h3>
+  <div class="sub">
+    <span class="badge" style="background:{{ category_colors[e.category] }}">{{ e.category_label }}</span>
+    <span class="badge" style="background:{{ severity_colors[e.severity] }}">{{ e.severity }} impact</span>
+    {{ e.seq_id }}:{{ e.start|commas }}{% if e.end > e.start %}–{{ e.end|commas }}{% endif %}
+    {% if e.extra.tier %}· <span class="tier t{{ e.extra.tier }}">{{ e.extra.tier }}</span> {{ e.extra.tier_reason }}{% endif %}
+    {% if e.frequency < 0.999 %} · {{ "%.0f%%"|format(e.frequency * 100) }} of reads{% endif %}
+  </div>
+  <p class="sentence">{{ e.sentence }}</p>
+  {% for n in e.notes %}<p class="note">{{ n }}</p>{% endfor %}
+  <div class="paper">{{ e.extra.svg_inline | safe }}</div>
+  <div class="actions">
+    {% if e.extra.evidence_link %}<a href="{{ e.extra.evidence_link }}">breseq evidence (reads)</a>{% endif %}
+    {% if png %}<a href="figures/{{ e.key }}.png" download>PNG</a>{% endif %}
+    <a href="figures/{{ e.key }}.svg" download>SVG</a>
+    <a href="#">back to top</a>
+  </div>
+</article>

@@ -24,6 +24,8 @@ from breseqy.engine.inputs import INFO, preflight
 from breseqy.engine.locate import Engine, EngineNotFound, find_engine
 from breseqy.engine.runner import BreseqRun, RunConfig
 from breseqy.engine.schema import load_schema
+from breseqy.app.report_worker import start_report
+from breseqy.report.reference import find_run_reference
 
 REF_FILTER = "Reference genomes (*.gbk *.gb *.gbff *.genbank *.gff *.gff3 *.fasta *.fa *.fna);;All files (*)"
 READS_FILTER = "Sequencing reads (*.fastq *.fq *.fastq.gz *.fq.gz *.sam);;All files (*)"
@@ -44,6 +46,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.engine = engine
         self.run: BreseqRun | None = None
+        self.results_dir: Path | None = None
+        self.report_html: Path | None = None
+        self._report_thread = None
         self.schema = load_schema()
         self.prefs = QSettings("breseqy", "breseqy")
         self.setWindowTitle("breseqy")
@@ -140,9 +145,14 @@ class MainWindow(QMainWindow):
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._cancel)
-        self.open_btn = QPushButton("Open results")
+        self.open_btn = QPushButton("Open report")
         self.open_btn.setEnabled(False)
+        self.open_btn.setToolTip("Open the breseqy report with gene and protein drawings")
         self.open_btn.clicked.connect(self._open_results)
+        self.breseq_btn = QPushButton("breseq page")
+        self.breseq_btn.setEnabled(False)
+        self.breseq_btn.setToolTip("Open breseq's own results page (index.html)")
+        self.breseq_btn.clicked.connect(self._open_breseq_page)
         self.auto_open = QCheckBox("Open results when finished")
         self.auto_open.setChecked(self.prefs.value("open_when_done", True, type=bool))
         self.auto_open.toggled.connect(lambda v: self.prefs.setValue("open_when_done", v))
@@ -156,6 +166,7 @@ class MainWindow(QMainWindow):
         ctl.addWidget(self.run_btn)
         ctl.addWidget(self.cancel_btn)
         ctl.addWidget(self.open_btn)
+        ctl.addWidget(self.breseq_btn)
         ctl.addWidget(self.progress, 1)
         ctl.addWidget(self.auto_open)
 
@@ -213,6 +224,10 @@ class MainWindow(QMainWindow):
         m.addAction(a)
         a = QAction("Save Settings As…", self, shortcut=QKeySequence.Save)
         a.triggered.connect(self._save_settings_dialog)
+        m.addAction(a)
+        m.addSeparator()
+        a = QAction("Make Report for an Existing breseq Folder…", self, shortcut=QKeySequence("Ctrl+R"))
+        a.triggered.connect(self._report_existing_dialog)
         m.addAction(a)
         m.addSeparator()
         a = QAction("Reset All Options to Defaults", self)
@@ -435,6 +450,7 @@ class MainWindow(QMainWindow):
             if i.level == INFO:
                 self._append(i.message)
         self.open_btn.setEnabled(False)
+        self.breseq_btn.setEnabled(False)
         self.progress.setRange(0, 0)  # busy until first stage
         self.stage.setText("Starting breseq…")
         self.run = BreseqRun(self.engine, cfg, self)
@@ -459,21 +475,95 @@ class MainWindow(QMainWindow):
         self._set_running(False)
         self.progress.setRange(0, 1)
         self.progress.setValue(1 if status == "ok" else 0)
-        has_results = (Path(self.run.config.output_dir) / "output" / "index.html").exists()
-        self.open_btn.setEnabled(has_results)
-        if status == "ok":
-            self.stage.setText("Finished! Click “Open results” to see the mutations.")
-            if has_results and self.auto_open.isChecked():
-                self._open_results()
+        out = Path(self.run.config.output_dir)
+        has_results = (out / "output" / "index.html").exists()
+        self.results_dir = out if has_results else None
+        self.report_html = None
+        self.breseq_btn.setEnabled(has_results)
+        if status == "ok" and has_results:
+            self._make_report(str(out), None, auto_open=self.auto_open.isChecked())
         elif status == "cancelled":
             self.stage.setText("Cancelled. Running again in the same folder resumes where it stopped.")
-        else:
+        elif status != "ok":
             self.stage.setText(f"breseq stopped with an error (code {code}). See the log below.")
 
+    # ---- report ----------------------------------------------------------
+    def _report_existing_dialog(self) -> None:
+        start = self.prefs.value("results_dir", str(Path.home()))
+        d = QFileDialog.getExistingDirectory(
+            self, "Choose a breseq results folder (the one containing output/)", start)
+        if not d:
+            return
+        root = Path(d).parent if Path(d).name == "output" else Path(d)
+        if not (root / "output").is_dir() and not (root / "data" / "annotated.gd").exists():
+            QMessageBox.warning(self, "Not a breseq folder",
+                                f"{d} doesn't contain breseq results (no output/ folder).")
+            return
+        self.prefs.setValue("results_dir", str(root.parent))
+        reference = None
+        if find_run_reference(root) is None:
+            QMessageBox.information(
+                self, "Reference needed",
+                "This folder has no data/reference.gff3, so breseqy needs the GenBank file that was used "
+                "as the reference for this run. Choose it next.")
+            reference, _ = QFileDialog.getOpenFileName(self, "Choose the reference GenBank file", str(root),
+                                                       REF_FILTER)
+            if not reference:
+                return
+        self.results_dir = root
+        self.breseq_btn.setEnabled((root / "output" / "index.html").exists())
+        self._make_report(str(root), reference, auto_open=True)
+
+    def _make_report(self, run_dir: str, reference: str | None, auto_open: bool) -> None:
+        if self._report_thread and self._report_thread.isRunning():
+            QMessageBox.information(self, "Busy", "A report is already being made. Please wait.")
+            return
+        self.open_btn.setEnabled(False)
+        self.progress.setRange(0, 0)
+        self.stage.setText("Making the breseqy report (gene and protein drawings)…")
+        self._append(f"Making breseqy report for {run_dir}")
+        self._auto_open_report = auto_open
+
+        def progress(msg, i, n):
+            if n > 4:
+                self.progress.setRange(0, n)
+                self.progress.setValue(i)
+            self.stage.setText(f"Making the report: {msg}")
+
+        self._report_thread = start_report(self, run_dir, reference, progress, self._report_done, self._report_failed)
+
+    def _report_done(self, res) -> None:
+        self.progress.setRange(0, 1)
+        self.progress.setValue(1)
+        self.report_html = res.html
+        self.open_btn.setEnabled(True)
+        for n in res.notes:
+            self._append("Note: " + n)
+        self._append(f"Report: {res.n_mutations} mutations, {res.n_other} other evidence items -> {res.html}")
+        self.stage.setText(f"Finished! {res.n_mutations} mutations. Click “Open report” to see them.")
+        if self._auto_open_report:
+            self._open_results()
+
+    def _report_failed(self, msg: str) -> None:
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self._append(msg)
+        self.open_btn.setEnabled(False)
+        first = msg.splitlines()[0]
+        self.stage.setText("The report couldn't be made. breseq's own page is still available.")
+        QMessageBox.warning(self, "Report not made", first if len(msg) < 400 else first + "\n\nDetails are in the log.")
+
     def _open_results(self) -> None:
-        if self.run:
-            index = Path(self.run.config.output_dir) / "output" / "index.html"
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(index)))
+        if self.report_html and Path(self.report_html).exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.report_html)))
+        else:
+            self._open_breseq_page()
+
+    def _open_breseq_page(self) -> None:
+        if self.results_dir:
+            index = self.results_dir / "output" / "index.html"
+            if index.exists():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(index)))
 
     def closeEvent(self, e) -> None:
         if self.run and self.run.is_running():

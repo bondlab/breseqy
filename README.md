@@ -6,7 +6,35 @@ each mutation falls in its gene and protein.
 
 See [PROJECT_PROMPT.md](PROJECT_PROMPT.md) for the full spec and milestones.
 
-## Status: Milestone 2
+## Status: Milestone 3
+
+**Graphical mutation report.** After every run (or File › Make Report for an Existing
+breseq Folder…, or `python -m breseqy.report RUN_DIR [-r ref.gbk]`), breseqy writes
+`RUN_DIR/breseqy_report/`:
+
+- `report.html`: one self-contained page with a genome overview, a filterable and sortable
+  table, and one card per mutation with a gene-neighbourhood cartoon, a protein cartoon
+  and a plain-English sentence, linking back to breseq's evidence pages.
+- Mutations are listed in four groups: (1) changes a protein (stop-creating first, then
+  amino-acid changes), (2) likely promoter region, (3) silent and other intergenic changes,
+  (4) possible sequencing errors (homopolymer/repeat runs).
+- In polymorphism mode a slider hides mutations below a read frequency (starts at 30%).
+- **Inserted DNA** (IS elements/transposons from breseq MOB calls or paired junctions, and
+  insertions >50 bp): a second diagram shows the genes *inside* the inserted DNA in their new
+  orientation, predicted outward promoters and terminators, and what that may do to nearby genes:
+  read-through that could increase expression, polar effects on co-transcribed genes, antisense
+  transcription, whether the 3′ part of an interrupted gene can still be expressed, and
+  in-frame re-initiation with a Shine–Dalgarno site. Insertions predicted to increase a gene's
+  expression are listed in group 2 if they don't disrupt a gene.
+- "Other evidence" cards: unassigned junctions grouped into IS insertions and deletions,
+  and missing-coverage regions.
+- `figures/*.png|svg`, `breseqy_figures.pdf` (one figure per page), and `mutations.tsv`.
+
+Uses breseq's `data/reference.gff3` when present, or the GenBank file you choose (sequence
+names are matched by length if they differ).
+
+## Milestone 2 features
+
 
 - **Files:** drag in reference(s) and reads; sample name and output folder are
   suggested automatically.

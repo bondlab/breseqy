@@ -1,0 +1,314 @@
+"""Reference genome: sequences and features, from breseq's data/reference.gff3
+or a GenBank file."""
+from __future__ import annotations
+
+import bisect
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import unquote
+
+FEATURE_TYPES = {"CDS", "fCDS", "rRNA", "tRNA", "ncRNA", "tmRNA", "misc_RNA",
+                 "repeat_region", "mobile_element", "gene"}
+COMP = str.maketrans("ACGTNacgtnRYKMSWBDHVrykmswbdhv", "TGCANtgcanYRMKSWVHDByrmkswvhdb")
+_AA = "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG"
+CODON = {a + b + c: _AA[i] for i, (a, b, c) in
+         enumerate((a, b, c) for a in "TCAG" for b in "TCAG" for c in "TCAG")}
+
+
+def revcomp(s: str) -> str:
+    return s.translate(COMP)[::-1]
+
+
+def translate(dna: str, to_stop: bool = False) -> str:
+    out = []
+    for i in range(0, len(dna) - 2, 3):
+        aa = CODON.get(dna[i:i + 3].upper(), "X")
+        if to_stop and aa == "*":
+            out.append("*")
+            break
+        out.append(aa)
+    return "".join(out)
+
+
+@dataclass
+class Feature:
+    seq_id: str
+    type: str
+    start: int            # 1-based inclusive; for origin-spanning features start > end
+    end: int
+    strand: int           # +1 / -1
+    locus_tag: str = ""
+    name: str = ""
+    product: str = ""
+    pseudo: bool = False
+    translation: str = ""
+    transl_table: int = 11
+    seq_len: int = 0      # replicon length (for origin-spanning features)
+
+    @property
+    def label(self) -> str:
+        return self.name or self.locus_tag or self.type
+
+    @property
+    def wraps(self) -> bool:
+        return self.start > self.end
+
+    @property
+    def length(self) -> int:
+        if self.wraps:
+            return self.seq_len - self.start + 1 + self.end
+        return self.end - self.start + 1
+
+    @property
+    def is_coding(self) -> bool:
+        return self.type == "CDS" and not self.pseudo
+
+    @property
+    def is_mobile(self) -> bool:
+        if self.type in ("repeat_region", "mobile_element"):
+            return True
+        return bool(re.search(r"\b(IS\w*\d|transposase|insertion sequence|Tn\d+)", self.product, re.I))
+
+    @property
+    def category(self) -> str:
+        if self.is_mobile:
+            return "mobile"
+        if self.type in ("rRNA", "tRNA", "ncRNA", "tmRNA", "misc_RNA"):
+            return "rna"
+        if self.pseudo or self.type == "fCDS":
+            return "pseudo"
+        return "cds" if self.type == "CDS" else "other"
+
+    def overlaps(self, a: int, b: int) -> bool:
+        if self.wraps:
+            return b >= self.start or a <= self.end
+        return a <= self.end and b >= self.start
+
+
+@dataclass
+class Reference:
+    source: str
+    sequences: dict[str, str] = field(default_factory=dict)
+    features: dict[str, list[Feature]] = field(default_factory=dict)
+    lengths: dict[str, int] = field(default_factory=dict)
+    aliases: dict[str, str] = field(default_factory=dict)  # alt ids -> seq_id
+
+    def resolve(self, seq_id: str) -> str:
+        return seq_id if seq_id in self.lengths else self.aliases.get(seq_id, seq_id)
+
+    def length(self, seq_id: str) -> int:
+        return self.lengths.get(self.resolve(seq_id), 0)
+
+    def seq(self, seq_id: str) -> str:
+        return self.sequences.get(self.resolve(seq_id), "")
+
+    def subseq(self, seq_id: str, start: int, end: int) -> str:
+        """1-based inclusive; handles wrapping on circular replicons."""
+        s = self.seq(seq_id)
+        if not s:
+            return ""
+        if start <= end:
+            return s[start - 1:end]
+        return s[start - 1:] + s[:end]
+
+    def features_in(self, seq_id: str, a: int, b: int, types=None) -> list[Feature]:
+        feats = self.features.get(self.resolve(seq_id), [])
+        out = [f for f in feats if f.overlaps(a, b) and (types is None or f.type in types)]
+        return out
+
+    def find(self, seq_id: str, key: str) -> Feature | None:
+        for f in self.features.get(self.resolve(seq_id), []):
+            if key in (f.locus_tag, f.name):
+                return f
+        return None
+
+    def cds_sequence(self, f: Feature) -> str:
+        dna = self.subseq(f.seq_id, f.start, f.end)
+        return dna if f.strand > 0 else revcomp(dna)
+
+    def protein(self, f: Feature) -> str:
+        if f.translation:
+            return f.translation
+        if not self.sequences:
+            return ""
+        p = translate(self.cds_sequence(f))
+        p = p[:-1] if p.endswith("*") else p
+        return ("M" + p[1:]) if p else p  # alternative starts (GTG/TTG) encode Met
+
+    def match_ids(self, expected: dict[str, int]) -> list[str]:
+        """Alias breseq's sequence ids to ours, by exact length when names differ.
+
+        Returns plain-English notes about any ids matched by length or missing."""
+        notes = []
+        taken = {self.resolve(s) for s in expected if self.resolve(s) in self.lengths}
+        for sid, length in expected.items():
+            if self.resolve(sid) in self.lengths:
+                continue
+            same = [k for k, L in self.lengths.items() if L == length and k not in taken]
+            if len(same) == 1:
+                self.aliases[sid] = same[0]
+                taken.add(same[0])
+                notes.append(f"breseq's sequence “{sid}” was matched to “{same[0]}” in "
+                             f"{Path(self.source).name} because both are {length:,} bp.")
+            else:
+                notes.append(f"breseq's sequence “{sid}” ({length:,} bp) isn't in "
+                             f"{Path(self.source).name}; its genes can't be drawn.")
+        return notes
+
+    @property
+    def has_sequence(self) -> bool:
+        return bool(self.sequences)
+
+    def _finish(self) -> None:
+        for sid, feats in self.features.items():
+            # drop 'gene' features that duplicate a more specific feature
+            specific = {(f.locus_tag or f.name) for f in feats if f.type != "gene"}
+            feats[:] = [f for f in feats if f.type != "gene" or (f.locus_tag or f.name) not in specific]
+            for f in feats:
+                f.seq_len = self.lengths.get(sid, 0)
+            feats.sort(key=lambda f: (f.start, f.end))
+
+
+# ------------------------------------------------------------------ GFF3
+def _gff_attrs(s: str) -> dict[str, str]:
+    out = {}
+    for part in s.strip().split(";"):
+        if "=" in part:
+            k, _, v = part.partition("=")
+            out[k.strip()] = unquote(v.strip())
+    return out
+
+
+def load_gff3(path: str | Path) -> Reference:
+    ref = Reference(source=str(path))
+    pieces: dict[tuple[str, str, str], list[tuple]] = {}
+    order: list[tuple[str, str, str]] = []
+    seq_chunks: dict[str, list[str]] = {}
+    current = None
+    in_fasta = False
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.rstrip("\n\r")
+            if in_fasta:
+                if line.startswith(">"):
+                    current = line[1:].split()[0]
+                    seq_chunks[current] = []
+                elif current:
+                    seq_chunks[current].append(line.strip())
+                continue
+            if line.startswith("##FASTA"):
+                in_fasta = True
+                continue
+            if line.startswith("##sequence-region"):
+                parts = line.split()
+                if len(parts) >= 4:
+                    ref.lengths[parts[1]] = int(parts[3])
+                continue
+            if not line or line.startswith("#"):
+                continue
+            cols = line.split("\t")
+            if len(cols) < 9 or cols[2] not in FEATURE_TYPES:
+                continue
+            a = _gff_attrs(cols[8])
+            key = (cols[0], cols[2], a.get("ID") or f"{cols[3]}-{cols[4]}")
+            if key not in pieces:
+                pieces[key] = []
+                order.append(key)
+            pieces[key].append((int(cols[3]), int(cols[4]), -1 if cols[6] == "-" else 1, a))
+    for sid, chunks in seq_chunks.items():
+        ref.sequences[sid] = "".join(chunks).upper()
+        ref.lengths.setdefault(sid, len(ref.sequences[sid]))
+    for key in order:
+        sid, ftype, _ = key
+        parts = pieces[key]
+        strand = parts[0][2]
+        a = parts[0][3]
+        L = ref.lengths.get(sid, 0)
+        if len(parts) == 2 and L and {p[0] for p in parts} & {1} and {p[1] for p in parts} & {L}:
+            # origin-spanning: one piece ends at L, the other starts at 1
+            tail = next(p for p in parts if p[1] == L)
+            head = next(p for p in parts if p[0] == 1)
+            start, end = tail[0], head[1]
+        else:
+            start, end = min(p[0] for p in parts), max(p[1] for p in parts)
+        alias = a.get("Alias", "")
+        name = a.get("Name", "")
+        locus = alias or a.get("locus_tag", "") or a.get("ID", "")
+        ref.features.setdefault(sid, []).append(Feature(
+            seq_id=sid, type="CDS" if ftype == "fCDS" else ftype, start=start, end=end,
+            strand=strand, locus_tag=locus,
+            name=name if name and name != locus else "",
+            product=a.get("Note", "") or a.get("product", ""),
+            pseudo=ftype == "fCDS" or a.get("pseudo") in ("true", "1"),
+            transl_table=int(a.get("transl_table", 11) or 11),
+        ))
+    ref._finish()
+    return ref
+
+
+# --------------------------------------------------------------- GenBank
+def load_genbank(path: str | Path) -> Reference:
+    from Bio import SeqIO
+    from Bio.SeqFeature import CompoundLocation
+
+    ref = Reference(source=str(path))
+    for rec in SeqIO.parse(str(path), "genbank"):
+        sid = rec.name  # LOCUS name: breseq's first choice
+        seq = str(rec.seq).upper()
+        ref.sequences[sid] = seq
+        ref.lengths[sid] = len(seq)
+        for alt in {rec.id, rec.id.split(".")[0], *rec.annotations.get("accessions", [])}:
+            if alt and alt != sid:
+                ref.aliases[alt] = sid
+        feats = ref.features.setdefault(sid, [])
+        for f in rec.features:
+            if f.type not in FEATURE_TYPES:
+                continue
+            q = f.qualifiers
+            loc = f.location
+            strand = -1 if loc.strand == -1 else 1
+            start, end = int(loc.start) + 1, int(loc.end)
+            if isinstance(loc, CompoundLocation) and len(seq):
+                ends = [(int(p.start) + 1, int(p.end)) for p in loc.parts]
+                if any(e == len(seq) for _, e in ends) and any(s == 1 for s, _ in ends):
+                    start = next(s for s, e in ends if e == len(seq))
+                    end = next(e for s, e in ends if s == 1)
+            feats.append(Feature(
+                seq_id=sid, type=f.type, start=start, end=end, strand=strand,
+                locus_tag=q.get("locus_tag", [""])[0],
+                name=q.get("gene", [""])[0],
+                product=q.get("product", q.get("note", [""]))[0] if (q.get("product") or q.get("note")) else
+                        (q.get("mobile_element_type", [""])[0] or q.get("rpt_family", [""])[0]),
+                pseudo="pseudo" in q or "pseudogene" in q,
+                translation=q.get("translation", [""])[0],
+                transl_table=int(q.get("transl_table", ["11"])[0]),
+            ))
+    ref._finish()
+    return ref
+
+
+def load_reference(path: str | Path) -> Reference:
+    p = Path(path)
+    with open(p, encoding="utf-8", errors="replace") as fh:
+        head = fh.read(200)
+    if head.startswith("##gff-version"):
+        return load_gff3(p)
+    if head.startswith("LOCUS"):
+        return load_genbank(p)
+    raise ValueError(f"{p.name}: expected breseq's reference.gff3 or a GenBank file")
+
+
+def find_run_reference(run_dir: Path) -> Path | None:
+    for cand in (run_dir / "data" / "reference.gff3", run_dir.parent / "data" / "reference.gff3"):
+        if cand.exists():
+            return cand
+    return None
+
+
+def neighbors(ref: Reference, seq_id: str, pos: int, n: int = 1) -> list[Feature]:
+    """n nearest gene features on each side of pos (for intergenic changes)."""
+    feats = [f for f in ref.features.get(ref.resolve(seq_id), []) if f.type != "repeat_region"]
+    starts = [f.start for f in feats]
+    i = bisect.bisect_left(starts, pos)
+    return feats[max(0, i - n): i + n]
