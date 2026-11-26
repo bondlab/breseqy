@@ -53,7 +53,8 @@ def test_preflight_errors_and_warnings(tmp_path):
     assert pf.errors() == []
     w = " ".join(pf.warnings())
     assert "plasmid.gbk" in w and "no genes" in w
-    assert "R2 partner" in w
+    assert "R2" not in w           # breseq ignores pairing: a lone R1 is only a log note
+    assert any("R2 file" in i.message for i in pf.issues if i.level == "info")
     pf2 = preflight([str(gff)], [str(g)], str(tmp_path / "out"))
     e = " ".join(pf2.errors())
     assert "##FASTA" in e and "FASTQ" in e

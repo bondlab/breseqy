@@ -85,6 +85,10 @@ breseq Folder…, or `python -m breseqy.report RUN_DIR [-r ref.gbk]`), breseqy w
 - `report.html`: one self-contained page with a genome overview, a filterable and sortable
   table, and one card per mutation with a gene-neighbourhood cartoon, a protein cartoon
   and a plain-English sentence, linking back to breseq's evidence pages.
+- `figures_protein.html`, `figures_intergenic.html`, `figures_junctions.html`, `figures_other.html`:
+  shorter pages with each change described on the left and a clickable thumbnail of its figure
+  on the right. A row of links to them is added under the navigation bar of breseq's
+  `output/index.html` (between `<!--breseqy-link-->` markers, replaced on every rebuild).
 - Mutations are listed in four groups: (1) changes a protein (stop-creating first, then
   amino-acid changes), (2) likely promoter region, (3) silent and other intergenic changes,
   (4) possible sequencing errors (homopolymer/repeat runs).

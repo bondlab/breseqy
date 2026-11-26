@@ -12,7 +12,9 @@ def test_schema_loads_and_has_unique_keys():
     keys = [o.key for o in s.options()]
     assert len(keys) == len(set(keys))
     assert {o.key for o in s.basic_options()} >= {"polymorphism", "nanopore", "limit_fold_coverage",
-                                                  "contig_reference", "targeted_sequencing"}
+                                                  "targeted_sequencing"}
+    ref_tab = next(g for g in s.advanced_groups() if g.title == "Reference")
+    assert "contig_reference" in [o.key for o in ref_tab.options]   # under Advanced › Reference
 
 
 def test_every_schema_flag_exists_in_bundled_breseq_help():

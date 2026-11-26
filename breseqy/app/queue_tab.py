@@ -14,9 +14,11 @@ from PySide6.QtWidgets import (
 )
 
 from breseqy.app.report_worker import run_in_thread, start_report
-from breseqy.app.widgets import FolderPicker
+from breseqy.app.widgets import FolderPicker, is_dark
+from breseqy.engine.inputs import list_mounts, drive_info
 from breseqy.engine.queue import Job, JobQueue, group_reads
 from breseqy.engine.runner import BreseqRun, RunConfig
+from breseqy.report.qc import run_qc
 
 READS_EXT = (".fastq", ".fq", ".fastq.gz", ".fq.gz")
 STATUS_TEXT = {"queued": "Waiting", "running": "Running breseq", "reporting": "Making report",
@@ -37,8 +39,10 @@ class BatchDialog(QDialog):
                       f"edit names if needed.")
         info.setWordWrap(True)
         add_files = QPushButton("Add read files…")
+        add_files.setToolTip("Pick FASTQ files; R1/R2 pairs and lanes of one sample are grouped automatically")
         add_files.clicked.connect(self._add_files)
         add_folder = QPushButton("Add a folder of reads…")
+        add_folder.setToolTip("Add every FASTQ file in a folder (one sample per file name, R1/R2 grouped)")
         add_folder.clicked.connect(self._add_folder)
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Use", "Sample name", "Read files"])
@@ -49,12 +53,16 @@ class BatchDialog(QDialog):
         self.batch = QLineEdit(time.strftime("batch %Y-%m-%d %H%M"))
         self.compare = QCheckBox("Compare the samples when they have all finished")
         self.compare.setChecked(True)
+        self.compare.setToolTip("When every sample in this batch is done, build one comparison report "
+                                "showing shared mutations and genes hit in more than one sample")
         form = QFormLayout()
         form.addRow("Save results in:", self.out)
         form.addRow("Batch name:", self.batch)
         form.addRow("", self.compare)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("Add to queue")
+        buttons.button(QDialogButtonBox.Ok).setToolTip("Add the ticked samples to the queue (they start when "
+                                                       "you press Start queue)")
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         row = QHBoxLayout()
@@ -152,6 +160,8 @@ class QueueRunner(QObject):
         self.current: Job | None = None
         self.run: BreseqRun | None = None
         self._threads = []
+        self.keep_awake_fn = lambda: False
+        self.save_unmapped_fn = lambda: True
 
     def start(self) -> None:
         self.active = True
@@ -190,6 +200,7 @@ class QueueRunner(QObject):
         self.changed.emit()
         self.log.emit(f"=== Queue: starting {job.name} ===")
         self.run = BreseqRun(engine, job.run_config, self)
+        self.run.keep_awake = self.keep_awake_fn()
         self.run.output.connect(self.log)
         self.run.stage_changed.connect(lambda n, i, t: self.stage.emit(f"{job.name}: {n}", i, t))
         self.run.finished.connect(self._breseq_done)
@@ -205,7 +216,11 @@ class QueueRunner(QObject):
                 self.active = False
             self._finish_job()
             return
-        self.queue.update(job, status="reporting", exit_code=code)
+        qc = run_qc(Path(job.output_dir) / "output" / "summary.json")
+        for line in qc.info + [f"WARNING ({job.name}): {w}" for w in qc.warnings]:
+            self.log.emit(line)
+        self.queue.update(job, status="reporting", exit_code=code,
+                          message="check: " + qc.warnings[0].split(".")[0] if qc.warnings else "")
         self.changed.emit()
 
         def done(res):
@@ -219,7 +234,7 @@ class QueueRunner(QObject):
             self._finish_job()
 
         self._threads.append(start_report(self, job.output_dir, None, lambda *a: None, done, failed,
-                                          interpro=self.interpro_fn()))
+                                          interpro=self.interpro_fn(), save_unmapped=self.save_unmapped_fn()))
 
     def _finish_job(self) -> None:
         job, self.current, self.run = self.current, None, None
@@ -264,6 +279,8 @@ class QueueTab(QWidget):
         self.runner.stage.connect(main._on_stage)
         self.runner.idle.connect(lambda: main.stage.setText("Queue finished."))
         self.runner.compared.connect(self._compared)
+        self.runner.keep_awake_fn = lambda: main.keep_awake.isChecked()
+        self.runner.save_unmapped_fn = lambda: main.save_unmapped.isChecked()
 
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["Sample", "Status", "Batch", "Finished", "Results folder"])
@@ -280,19 +297,31 @@ class QueueTab(QWidget):
             return b
 
         self.start_btn = btn("Start queue", self._start, "Run waiting samples one after another")
-        self.pause_btn = btn("Pause after this sample", self.runner.pause)
+        self.pause_btn = btn("Pause after this sample", self.runner.pause,
+                             "Let the sample that's running finish, then stop. Waiting samples stay in the "
+                             "queue; press Start queue to continue")
         top = QHBoxLayout()
         for b in (btn("Add batch of samples…", self._add_batch, "Many samples, same reference and options"),
                   btn("Add the New run setup", self._add_current, "Queue what's filled in on the New run tab"),
                   self.start_btn, self.pause_btn,
-                  btn("Cancel current", self.runner.cancel_current)):
+                  btn("Cancel current", self.runner.cancel_current,
+                      "Stop the sample that's running now and mark it Cancelled. The queue moves on to "
+                      "the next waiting sample")):
             top.addWidget(b)
         top.addStretch()
         bottom = QHBoxLayout()
-        for b in (btn("↑", lambda: self._move(-1)), btn("↓", lambda: self._move(1)),
-                  btn("Remove", self._remove), btn("Run again", self._retry),
-                  btn("Open report", self._open_report), btn("Compare selected…", self._compare_selected),
-                  btn("Clear finished", self._clear)):
+        for b in (btn("↑", lambda: self._move(-1), "Move the selected sample earlier in the queue"),
+                  btn("↓", lambda: self._move(1), "Move the selected sample later in the queue"),
+                  btn("Remove", self._remove, "Take the selected samples off the queue (results already "
+                      "saved on disk are kept)"),
+                  btn("Run again", self._retry, "Put the selected failed or cancelled samples back in the "
+                      "queue to run again"),
+                  btn("Open report", self._open_report, "Open the breseqy report of the selected finished "
+                      "sample (double-clicking a row does the same)"),
+                  btn("Compare selected…", self._compare_selected, "Build one comparison report for the "
+                      "selected finished samples: shared mutations and genes hit more than once"),
+                  btn("Clear finished", self._clear, "Remove finished samples from this list (their "
+                      "results stay on disk)")):
             bottom.addWidget(b)
         bottom.addStretch()
         self.summary = QLabel()
@@ -317,7 +346,9 @@ class QueueTab(QWidget):
             for c, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 if c == 1:
-                    color = {"done": "#1e8449", "failed": "#c0392b", "running": "#2e86c1", "reporting": "#2e86c1"}
+                    color = ({"done": "#5fd37f", "failed": "#ff7b72", "running": "#79b8ff", "reporting": "#79b8ff"}
+                             if is_dark() else
+                             {"done": "#1e8449", "failed": "#c0392b", "running": "#2e86c1", "reporting": "#2e86c1"})
                     if j.status in color:
                         it.setForeground(_qcolor(color[j.status]))
                 self.table.setItem(r, c, it)
@@ -330,6 +361,8 @@ class QueueTab(QWidget):
 
     # ---- actions
     def _add_batch(self) -> None:
+        if not self.main.fix_references():
+            return
         tpl = self.main._config()
         start = str(Path(tpl.reads[0]).parent / "breseq_results") if tpl.reads else str(Path.home())
         d = BatchDialog(tpl, start, self)
@@ -344,6 +377,8 @@ class QueueTab(QWidget):
             self._start()
 
     def _add_current(self) -> None:
+        if not self.main.fix_references():
+            return
         cfg = self.main._config()
         problems = cfg.validate()
         if problems:
@@ -356,6 +391,40 @@ class QueueTab(QWidget):
         if self.main.engine is None:
             QMessageBox.information(self, "Not ready", "breseq is still being set up.")
             return
+        waiting = [j for j in self.queue.jobs if j.status == "queued"]
+        reads = list(dict.fromkeys(r for j in waiting for r in j.run_config.reads))
+        mounts = list_mounts()
+        places = sorted({d.describe() for r in reads if (d := drive_info(r, mounts)).risky})
+        if places and QMessageBox.question(
+                self, "Read files aren't on this Mac",
+                f"Some read files are on {' and '.join(places)}. The queue reads them for hours; if the drive "
+                "disconnects or sleeps, those samples fail.\n\nKeep it connected (and turn on ‘Keep this Mac "
+                "awake’), or copy the reads to this Mac and add them again. Start the queue anyway?") != QMessageBox.Yes:
+            return
+
+        def reads_checked(bad):
+            bad_paths = {b.path: b.message for b in bad}
+            skipped = []
+            for j in waiting:
+                msgs = [bad_paths[str(Path(r))] for r in j.run_config.reads if str(Path(r)) in bad_paths]
+                if msgs:
+                    self.queue.update(j, status="failed", message="damaged read file; see the log",
+                                      finished=time.strftime("%Y-%m-%d %H:%M"))
+                    skipped.append(f"{j.name}: " + " ".join(msgs))
+            self.refresh()
+            if skipped:
+                for line in skipped:
+                    self.main._append("Not run: " + line)
+                QMessageBox.warning(self, "Damaged read files",
+                                    f"{len(skipped)} sample(s) have a damaged read file and were marked "
+                                    "Failed instead of being run:\n\n" + "\n\n".join(skipped[:5]) +
+                                    "\n\nThe other samples will run. Replace the files and use Run again.")
+            if any(j.status == "queued" for j in self.queue.jobs):
+                self.main.check_domains(self._start_now)
+
+        self.main.verify_read_files(reads, reads_checked)
+
+    def _start_now(self) -> None:
         self.runner.start()
         self.refresh()
 

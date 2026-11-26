@@ -4,10 +4,38 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import (
-    QFileDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
+    QApplication, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QPushButton, QVBoxLayout, QWidget,
 )
+
+
+def is_dark() -> bool:
+    app = QApplication.instance()
+    return bool(app) and app.palette().color(QPalette.Window).lightness() < 128
+
+
+def help_style() -> str:
+    """Style for explanatory text. palette(mid) is nearly invisible on macOS's dark grey windows,
+    so dark mode uses white."""
+    return "color: #ffffff;" if is_dark() else "color: #555555;"
+
+
+class StatusDot(QLabel):
+    """A coloured dot with a tooltip: ok (green), fail (red), checking (amber), off (grey)."""
+
+    COLORS = {"ok": "#2e9e44", "fail": "#d0312d", "checking": "#e0a100", "off": "#8a8f98"}
+
+    def __init__(self, parent=None):
+        super().__init__("●", parent)
+        self.state = "off"
+        self.set_state("off", "Not checked yet.")
+
+    def set_state(self, state: str, tip: str) -> None:
+        self.state = state
+        self.setStyleSheet(f"color: {self.COLORS[state]}; font-size: 16px;")
+        self.setToolTip(tip)
 
 
 class FileList(QWidget):
@@ -29,6 +57,7 @@ class FileList(QWidget):
         add = QPushButton("Add…")
         add.clicked.connect(self._browse)
         remove = QPushButton("Remove")
+        remove.setToolTip("Take the selected files off this list (the files themselves aren't deleted)")
         remove.clicked.connect(self._remove_selected)
 
         buttons = QVBoxLayout()
@@ -60,6 +89,16 @@ class FileList(QWidget):
             if p:
                 out.append(p)
         return out
+
+    def replace_path(self, old: str, new: str) -> None:
+        """Swap one file for another in place (keeps the order)."""
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            if item.data(Qt.UserRole) == old:
+                item.setData(Qt.UserRole, new)
+                item.setText(Path(new).name)
+                item.setToolTip(new)
+        self.changed.emit()
 
     def add_paths(self, paths) -> None:
         existing = set(self.paths())

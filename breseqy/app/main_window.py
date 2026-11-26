@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import threading
 from pathlib import Path
 
@@ -19,8 +20,9 @@ from PySide6.QtWidgets import (
 
 from breseqy import __version__
 from breseqy.app.options_form import build_forms
-from breseqy.app.widgets import FileList, FolderPicker
-from breseqy.engine.inputs import INFO, preflight
+from breseqy.app.widgets import FileList, FolderPicker, StatusDot
+from breseqy.engine.genbank_check import check_reference
+from breseqy.engine.inputs import INFO, list_mounts, copy_files, drive_info, preflight, verify_reads
 from breseqy.engine.locate import Engine, EngineNeedsSetup, EngineNotFound, find_engine, install_engine
 from breseqy.engine.runner import BreseqRun, RunConfig
 from breseqy.engine.schema import load_schema
@@ -28,6 +30,8 @@ from breseqy.app.preferences import PreferencesDialog, ask_interpro_once, load_i
 from breseqy.app.report_worker import run_in_thread, start_report
 from breseqy.app.compare_tab import CompareTab
 from breseqy.app.queue_tab import QueueTab
+from breseqy.report.interpro import check_connection
+from breseqy.report.qc import run_qc
 from breseqy.report.reference import find_run_reference
 
 REF_FILTER = "Reference genomes (*.gbk *.gb *.gbff *.genbank *.gff *.gff3 *.fasta *.fa *.fna);;All files (*)"
@@ -56,7 +60,7 @@ class MainWindow(QMainWindow):
         # BRESEQY_SETTINGS lets test scripts use their own preferences, never the user's
         self.prefs = QSettings("breseqy", os.environ.get("BRESEQY_SETTINGS", "breseqy"))
         self.setWindowTitle("breseqy")
-        self.resize(1000, 860)
+        self.resize(1000, 920)
 
         # ---- inputs ----------------------------------------------------
         self.refs = FileList("Choose reference genome files", REF_FILTER,
@@ -97,6 +101,40 @@ class MainWindow(QMainWindow):
         bl = QVBoxLayout(basic_box)
         bl.setContentsMargins(4, 4, 4, 4)
         bl.addWidget(self.basic)
+        self.domain_btn = QPushButton("Configure Domain Search…")
+        self.domain_btn.setToolTip("Turn protein-domain lookups (InterPro, EMBL-EBI) on or off, and set the "
+                                   "email address InterProScan needs for proteins InterPro hasn't seen. "
+                                   "Same as breseqy › Preferences")
+        self.domain_btn.clicked.connect(self._open_preferences)
+        self.domain_dot = StatusDot()
+        self.domain_status = QLabel()
+        dom = QHBoxLayout()
+        dom.setContentsMargins(8, 0, 0, 4)
+        dom.addWidget(self.domain_btn)
+        dom.addWidget(self.domain_dot)
+        dom.addWidget(self.domain_status, 1)
+        bl.addLayout(dom)
+        self.keep_awake = QCheckBox("Keep this Mac awake while breseq runs")
+        self.keep_awake.setChecked(self.prefs.value("keep_awake", True, type=bool))
+        self.keep_awake.toggled.connect(lambda v: self.prefs.setValue("keep_awake", v))
+        self.keep_awake.setToolTip("Stops the Mac going to sleep during a run or a queue (macOS ‘caffeinate’). "
+                                   "The screen can still turn off. Sleep is allowed again as soon as breseq "
+                                   "finishes. On a laptop, keep it plugged in.")
+        ka = QHBoxLayout()
+        ka.setContentsMargins(8, 0, 0, 4)
+        ka.addWidget(self.keep_awake)
+        self.save_unmapped = QCheckBox("Save reads that don't match the reference")
+        self.save_unmapped.setChecked(self.prefs.value("save_unmapped", True, type=bool))
+        self.save_unmapped.toggled.connect(lambda v: self.prefs.setValue("save_unmapped", v))
+        self.save_unmapped.setToolTip(
+            "Copies the reads breseq couldn't place on the reference to a folder ‘unmapped_reads’ in the "
+            "results, with a README. breseqy also checks them for DNA that's missing from your reference "
+            "(a plasmid, phage or inserted DNA), pieces that DNA together into contigs you can BLAST, and says "
+            "so at the top of the report. Use the reads to assemble the extra DNA or to map to a plasmid.")
+        ka.addSpacing(24)
+        ka.addWidget(self.save_unmapped)
+        ka.addStretch()
+        bl.addLayout(ka)
         self.basic.fields["polymorphism"].changed.connect(self._mode_changed)
 
         self.adv_toggle = QToolButton()
@@ -105,7 +143,11 @@ class MainWindow(QMainWindow):
         self.adv_toggle.setArrowType(Qt.RightArrow)
         self.adv_toggle.setStyleSheet("QToolButton { border: none; font-weight: 600; }")
         self.adv_toggle.toggled.connect(self._toggle_advanced)
+        self.adv_toggle.setToolTip("Show or hide every other breseq option, grouped in tabs. A tab title "
+                                   "gets a • when something in it is changed from the default")
         self.adv_reset = QPushButton("Reset advanced to defaults")
+        self.adv_reset.setToolTip("Put every advanced option back to breseq's default (the basic options "
+                                  "and your files are kept)")
         self.adv_reset.clicked.connect(lambda: self.advanced.set_values({}))
         adv_head = QHBoxLayout()
         adv_head.addWidget(self.adv_toggle)
@@ -145,9 +187,13 @@ class MainWindow(QMainWindow):
         # ---- controls --------------------------------------------------
         self.run_btn = QPushButton("Run breseq")
         self.run_btn.setDefault(True)
+        self.run_btn.setToolTip("Check the files, test the domain search, then start breseq with the "
+                                "settings above. Progress and messages appear below")
         self.run_btn.clicked.connect(self._start)
         self.cancel_btn = QPushButton("Cancel")
         self.cancel_btn.setEnabled(False)
+        self.cancel_btn.setToolTip("Stop the breseq run. Finished steps are kept, so running again in the "
+                                   "same folder picks up where it stopped")
         self.cancel_btn.clicked.connect(self._cancel)
         self.open_btn = QPushButton("Open report")
         self.open_btn.setEnabled(False)
@@ -160,6 +206,8 @@ class MainWindow(QMainWindow):
         self.auto_open = QCheckBox("Open results when finished")
         self.auto_open.setChecked(self.prefs.value("open_when_done", True, type=bool))
         self.auto_open.toggled.connect(lambda v: self.prefs.setValue("open_when_done", v))
+        self.auto_open.setToolTip("Open the breseqy report in your web browser as soon as the run and "
+                                  "report are finished")
         self.progress = QProgressBar()
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
@@ -185,6 +233,9 @@ class MainWindow(QMainWindow):
         logfont = QFontDatabase.systemFont(QFontDatabase.FixedFont)
         logfont.setPointSize(11)
         self.log.setFont(logfont)
+        self.log.setMinimumHeight(180)
+        self.log.setToolTip("Messages from breseq and breseqy (the same text is saved in the results "
+                            "folder as breseqy_run.log)")
 
         bottom = QWidget()
         bl2 = QVBoxLayout(bottom)
@@ -204,7 +255,7 @@ class MainWindow(QMainWindow):
         split.addWidget(bottom)
         split.setStretchFactor(0, 4)
         split.setStretchFactor(1, 1)
-        split.setSizes([640, 180])
+        split.setSizes([620, 270])   # log 1.5x the old 180 px
         split.setCollapsible(0, False)
 
         central = QWidget()
@@ -225,6 +276,8 @@ class MainWindow(QMainWindow):
             self.set_engine(engine)
 
         self._restore_last_options()
+        self._domain_thread = None
+        self.check_domains(None, quiet=True)   # show the dot's state at launch, without asking anything
         self._toggle_advanced(False)
         self._update_command()
 
@@ -327,7 +380,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         a = QAction("Preferences…", self, shortcut=QKeySequence.Preferences)
         a.setMenuRole(QAction.PreferencesRole)
-        a.triggered.connect(lambda: PreferencesDialog(self.prefs, self).exec())
+        a.triggered.connect(self._open_preferences)
         m.addAction(a)
         a = QAction("Reset All Options to Defaults", self)
         a.triggered.connect(self._reset_options)
@@ -415,6 +468,70 @@ class MainWindow(QMainWindow):
 
     def interpro_settings(self):
         return load_interpro(self.prefs)
+
+    # ---- protein-domain search (InterPro) --------------------------------
+    def _open_preferences(self) -> None:
+        if PreferencesDialog(self.prefs, self).exec():
+            self.check_domains(None, quiet=True)
+
+    def check_domains(self, then, quiet: bool = False) -> None:
+        """Test InterPro with a known protein, show the result as a dot, then call then().
+
+        With lookups turned off there's nothing to test: grey dot, carry on. If the test fails and
+        quiet is False, ask whether to configure it again (re-test), run without domains, or cancel.
+        """
+        if not self.interpro_settings().online:
+            self.domain_dot.set_state("off", "Protein-domain lookups are off. Reports show only the "
+                                             "annotations in your GenBank file.")
+            self.domain_status.setText("off")
+            if then:
+                then()
+            return
+        if self._domain_thread is not None and self._domain_thread.isRunning():
+            return
+        self.domain_dot.set_state("checking", "Checking InterPro…")
+        self.domain_status.setText("checking InterPro…")
+
+        def done(result):
+            ok, msg = result
+            self._domain_msg = msg
+            self.domain_dot.set_state("ok" if ok else "fail", msg)
+            self.domain_status.setText("InterPro reachable" if ok else "InterPro not reachable")
+            if not quiet:
+                self._append(msg)
+            if ok or quiet:
+                if then:
+                    then()
+                return
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("Protein-domain search isn't working")
+            box.setText("breseqy couldn't get protein domains from InterPro.")
+            box.setInformativeText(msg + "\n\nDo you want to configure the domain search again? "
+                                   "You can also run without it: the report then shows only the "
+                                   "annotations in your GenBank file, and you can remake it later.")
+            again = box.addButton("Configure Again…", QMessageBox.AcceptRole)
+            anyway = box.addButton("Run Without Domains", QMessageBox.DestructiveRole)
+            box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(again)
+            box.exec()
+            if box.clickedButton() is again:
+                if PreferencesDialog(self.prefs, self).exec():
+                    self.check_domains(then)
+                else:
+                    self._domain_check_cancelled()
+            elif box.clickedButton() is anyway:
+                if then:
+                    then()
+            else:
+                self._domain_check_cancelled()
+
+        def failed(tb):
+            done((False, "The InterPro check crashed: " + tb.strip().splitlines()[-1]))
+
+        if not quiet:
+            self.stage.setText("Checking the protein-domain search (InterPro)…")
+        self._domain_thread = run_in_thread(self, lambda p: check_connection(timeout=15), done, failed)
 
     def _set_running(self, running: bool) -> None:
         for w in (self.refs, self.reads, self.name, self.output, self.threads,
@@ -549,6 +666,9 @@ class MainWindow(QMainWindow):
         if problems:
             QMessageBox.warning(self, "Can't start yet", "\n\n".join(problems))
             return
+        if not self.fix_references():
+            return
+        cfg = self._config()          # a reference may have been swapped for its fixed copy
         opts = cfg.options
         pf = preflight(cfg.references, cfg.reads, cfg.output_dir,
                        extra_references=[*opts.get("contig_reference", []),
@@ -574,7 +694,216 @@ class MainWindow(QMainWindow):
             if ans != QMessageBox.Yes:
                 return
         self._remember_options(cfg)
+        self.run_btn.setEnabled(False)
+        state = {"cfg": cfg}
+
+        def go():
+            self.run_btn.setEnabled(True)
+            self._launch(state["cfg"], pf)
+
+        def reads_ok(bad):
+            if bad:
+                self._domain_check_cancelled()
+                QMessageBox.critical(self, "A read file is damaged",
+                                     "\n\n".join(b.message for b in bad) + "\n\nbreseq would fail on this "
+                                     "file, usually hours into the run, so it wasn't started.")
+                return
+            self.check_domains(go)
+
+        def reads_local(ok):
+            if not ok:
+                self._domain_check_cancelled()
+                return
+            state["cfg"] = self._config()        # read paths may now point at local copies
+            self._remember_options(state["cfg"])
+            self.verify_read_files(state["cfg"].reads, reads_ok)
+
+        self.offer_local_copy(cfg.reads, Path(cfg.output_dir), reads_local)
+
+    # ---- input repairs and checks -----------------------------------------
+    def _reference_lists(self) -> list:
+        """Every place a reference file can be chosen: main list, contig and junction-only lists."""
+        lists = [self.refs]
+        for key in ("contig_reference", "junction_only_reference"):
+            for _, form in self.advanced.forms:
+                if key in form.fields:
+                    lists.append(form.fields[key].w)
+        return lists
+
+    def fix_references(self) -> bool:
+        """Check GenBank and FASTA references for problems and offer to save fixed copies
+        (NAME_breseqy.gbk / .fasta). Sequence names are checked across all reference files.
+
+        Returns False if the user cancelled. Swaps fixed copies into the file lists, so the queue
+        and saved settings use them too.
+        """
+        taken: set[str] = set()
+        for lst in self._reference_lists():
+            for path in list(lst.paths()):
+                try:
+                    check = check_reference(path, taken)
+                except OSError:
+                    continue      # preflight reports unreadable files
+                if check is None or check.ok:
+                    continue
+                dest = check.fixed_path()
+                earlier = None
+                try:
+                    if (dest != Path(path) and dest.exists() and dest.stat().st_mtime >= Path(path).stat().st_mtime
+                            and check_reference(dest, set()).ok):
+                        earlier = dest
+                except OSError:
+                    earlier = None
+                box = QMessageBox(self)
+                box.setIcon(QMessageBox.Warning)
+                box.setWindowTitle("Problems in the reference file")
+                box.setText(f"breseqy found problems in {Path(path).name} that can make breseq fail or "
+                            "mix up genes:")
+                more = (f"\n\nYou fixed this file before: {dest.name} is next to it and has no problems. "
+                        "Use that copy (recommended), or make a new one." if earlier else
+                        f"\n\nbreseqy can fix these and save a copy as {dest.name} next to the original (the "
+                        "original isn't changed). The copy is used for this run and can be used again later.")
+                box.setInformativeText(check.summary() + more)
+                use_old = box.addButton("Use the Fixed Copy", QMessageBox.AcceptRole) if earlier else None
+                fix = box.addButton("Fix Again" if earlier else "Fix and Use the Copy",
+                                    QMessageBox.ActionRole if earlier else QMessageBox.AcceptRole)
+                asis = box.addButton("Use As It Is", QMessageBox.DestructiveRole)
+                box.addButton(QMessageBox.Cancel)
+                box.setDefaultButton(use_old or fix)
+                box.exec()
+                clicked = box.clickedButton()
+                if clicked is asis:
+                    self._append(f"Using {Path(path).name} unchanged despite: " + "; ".join(
+                        p.message for p in check.problems))
+                    continue
+                if use_old is not None and clicked is use_old:
+                    lst.replace_path(path, str(earlier))
+                    self._append(f"Using the fixed copy made earlier: {earlier}")
+                    continue
+                if clicked is not fix:
+                    return False
+                try:
+                    out = check.write_fixed(dest)
+                except OSError:
+                    # original folder not writable: put the copy with the results instead
+                    folder = Path(self.output.path() or Path.home())
+                    folder.mkdir(parents=True, exist_ok=True)
+                    out = check.write_fixed(folder / dest.name)
+                lst.replace_path(path, str(out))
+                self._append(f"Fixed {Path(path).name} -> {out} ({len(check.problems)} problem(s)).")
+        return True
+
+    def offer_local_copy(self, reads: list[str], out_dir: Path, then) -> None:
+        """Reads on a network, external or cloud drive: offer to copy them to this Mac first, since
+        breseq reads them for hours and a drive that disconnects or sleeps makes it fail.
+        Calls then(True) to carry on (with self.reads updated if copied) or then(False) if cancelled."""
+        mounts = list_mounts()
+        risky = [(r, d) for r in reads if (d := drive_info(r, mounts)).risky]
+        out_drive = drive_info(out_dir if out_dir.exists() else out_dir.parent, mounts)
+        if out_drive.risky:
+            self._append(f"Note: results are being saved on {out_drive.describe()}. Keep it connected "
+                         "during the run; breseq writes there constantly.")
+        if not risky:
+            then(True)
+            return
+        places = sorted({d.describe() for _, d in risky})
+        size = sum(Path(r).stat().st_size for r, _ in risky if Path(r).exists())
+        dest = out_dir / "reads"
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Read files aren't on this Mac")
+        box.setText(f"{len(risky)} read file{'s are' if len(risky) != 1 else ' is'} on {' and '.join(places)}.")
+        box.setInformativeText(
+            "breseq reads them for the whole run. If the drive disconnects, goes to sleep, or a cloud file "
+            "is still downloading, breseq fails partway through.\n\n"
+            f"Copy them to this Mac first ({size / 1e9:.1f} GB, into {dest})? The copies are used for this run; "
+            "your originals aren't touched.")
+        copy = box.addButton("Copy to This Mac", QMessageBox.AcceptRole)
+        box.addButton("Use Them Where They Are", QMessageBox.DestructiveRole)
+        cancel = box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(copy)
+        box.exec()
+        if box.clickedButton() is cancel:
+            then(False)
+            return
+        if box.clickedButton() is not copy:
+            self._append("Reading files from " + ", ".join(places) + "; keep it connected during the run.")
+            then(True)
+            return
+        try:
+            free = shutil.disk_usage(out_dir if out_dir.exists() else out_dir.parent).free
+        except OSError:
+            free = None
+        if free is not None and free < size * 1.1:
+            QMessageBox.warning(self, "Not enough space", f"Copying needs {size / 1e9:.1f} GB, but only "
+                                f"{free / 1e9:.1f} GB is free where the results are saved.")
+            then(False)
+            return
+
+        def prog(msg, i, n):
+            self.progress.setRange(0, n)
+            self.progress.setValue(i)
+            self.stage.setText(msg + "…")
+
+        def done(new_paths):
+            self.progress.setRange(0, 1)
+            self.progress.setValue(0)
+            # swapping in the copies must not re-suggest the sample name or results folder from the
+            # copies' location (that put results inside RESULTS/reads/breseq_NAME)
+            keep_name, keep_out = self.name.text(), self.output.path()
+            touched = self._name_touched, self._output_touched
+            self._name_touched = self._output_touched = True
+            for (old, _), new in zip(risky, new_paths):
+                self.reads.replace_path(old, new)
+            self._name_touched, self._output_touched = touched
+            self.name.setText(keep_name)
+            self.output.set_path(keep_out)
+            self._append(f"Copied {len(new_paths)} read file(s) to {dest}.")
+            then(True)
+
+        def failed(tb):
+            self.progress.setRange(0, 1)
+            QMessageBox.warning(self, "Copy failed", "The read files couldn't be copied:\n\n" +
+                                tb.strip().splitlines()[-1])
+            then(False)
+
+        self._copy_thread = run_in_thread(self, lambda p: copy_files([r for r, _ in risky], dest, p),
+                                          done, failed, prog)
+
+    def verify_read_files(self, paths: list[str], then) -> None:
+        """Read every read file to the end in the background (files already checked are skipped),
+        then call then(list of failed ReadCheck)."""
+        self.progress.setRange(0, 100)
+        self.stage.setText("Checking read files…")
+
+        def prog(msg, i, n):
+            self.progress.setRange(0, n)
+            self.progress.setValue(i)
+            self.stage.setText(msg + "…")
+
+        def done(results):
+            self.progress.setRange(0, 1)
+            self.progress.setValue(0)
+            new = [r for r in results if r.ok and not r.cached]
+            if new:
+                self._append("Read files checked: " + ", ".join(
+                    f"{Path(r.path).name} ({r.reads:,} reads)" for r in new))
+            then([r for r in results if not r.ok])
+
+        def failed(tb):
+            self._append("Read file check crashed (continuing): " + tb.strip().splitlines()[-1])
+            done([])
+
+        self._reads_thread = run_in_thread(self, lambda p: verify_reads(paths, p), done, failed, prog)
+
+    def _domain_check_cancelled(self) -> None:
+        self.stage.setText("Ready.")
+        self.run_btn.setEnabled(self.engine is not None and not (self.run and self.run.is_running()))
+
+    def _launch(self, cfg: RunConfig, pf) -> None:
         self.log.clear()
+        if self.interpro_settings().online and getattr(self, "_domain_msg", ""):
+            self._append(self._domain_msg)
         for r in pf.references:
             self._append(f"Reference {Path(r.path).name}: {r.format}, {r.records} sequence(s), "
                          f"{r.length:,} bp, {r.cds:,} genes")
@@ -589,6 +918,7 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, 0)  # busy until first stage
         self.stage.setText("Starting breseq…")
         self.run = BreseqRun(self.engine, cfg, self)
+        self.run.keep_awake = self.keep_awake.isChecked()
         self.run.output.connect(self._append)
         self.run.stage_changed.connect(self._on_stage)
         self.run.finished.connect(self._on_finished)
@@ -618,11 +948,26 @@ class MainWindow(QMainWindow):
         self.report_html = None
         self.breseq_btn.setEnabled(has_results)
         if status == "ok" and has_results:
+            self._report_qc(out)
             self._make_report(str(out), None, auto_open=self.auto_open.isChecked())
         elif status == "cancelled":
             self.stage.setText("Cancelled. Running again in the same folder resumes where it stopped.")
         elif status != "ok":
             self.stage.setText(f"breseq stopped with an error (code {code}). See the log below.")
+
+    def _report_qc(self, out: Path) -> None:
+        qc = run_qc(out / "output" / "summary.json")
+        for line in qc.info:
+            self._append(line)
+        if qc.warnings:
+            for w in qc.warnings:
+                self._append("WARNING: " + w)
+            # not modal: the report is built meanwhile, even if nobody is at the Mac
+            box = QMessageBox(QMessageBox.Warning, "Check these results", "\n\n".join(qc.warnings) +
+                              "\n\n(This is also listed at the top of the report.)", QMessageBox.Ok, self)
+            box.setModal(False)
+            box.show()
+            self._qc_box = box
 
     # ---- report ----------------------------------------------------------
     def _report_existing_dialog(self) -> None:
@@ -669,6 +1014,7 @@ class MainWindow(QMainWindow):
 
         ask_interpro_once(self, self.prefs)
         self._report_thread = start_report(self, run_dir, reference, progress, self._report_done, self._report_failed,
+                                           save_unmapped=self.save_unmapped.isChecked(),
                                            interpro=load_interpro(self.prefs))
 
     def _report_done(self, res) -> None:

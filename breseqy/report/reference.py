@@ -238,30 +238,47 @@ def load_gff3(path: str | Path) -> Reference:
         ref.lengths.setdefault(sid, len(ref.sequences[sid]))
     for key in order:
         sid, ftype, _ = key
-        parts = pieces[key]
-        strand = parts[0][2]
-        a = parts[0][3]
         L = ref.lengths.get(sid, 0)
-        if len(parts) == 2 and L and {p[0] for p in parts} & {1} and {p[1] for p in parts} & {L}:
-            # origin-spanning: one piece ends at L, the other starts at 1
-            tail = next(p for p in parts if p[1] == L)
-            head = next(p for p in parts if p[0] == 1)
-            start, end = tail[0], head[1]
-        else:
-            start, end = min(p[0] for p in parts), max(p[1] for p in parts)
-        alias = a.get("Alias", "")
-        name = a.get("Name", "")
-        locus = alias or a.get("locus_tag", "") or a.get("ID", "")
-        ref.features.setdefault(sid, []).append(Feature(
-            seq_id=sid, type="CDS" if ftype == "fCDS" else ftype, start=start, end=end,
-            strand=strand, locus_tag=locus,
-            name=name if name and name != locus else "",
-            product=a.get("Note", "") or a.get("product", ""),
-            pseudo=ftype == "fCDS" or a.get("pseudo") in ("true", "1"),
-            transl_table=int(a.get("transl_table", 11) or 11),
-        ))
+        for start, end, strand, a in _join_parts(pieces[key], L):
+            _add_gff_feature(ref, sid, ftype, start, end, strand, a)
     ref._finish()
     return ref
+
+
+# Rows sharing a GFF ID are pieces of one feature (a gene split by a frameshift or ribosomal slippage,
+# or one that spans the origin) only when they sit next to each other. Some GenBank files give every
+# copy of an IS element the same locus_tag, and breseq writes those copies with the same ID; joining
+# them made one "gene" covering most of the chromosome.
+MAX_PIECE_GAP = 5_000
+
+
+def _join_parts(parts: list[tuple], L: int) -> list[tuple[int, int, int, dict]]:
+    if len(parts) == 2 and L and {p[0] for p in parts} & {1} and {p[1] for p in parts} & {L}:
+        # origin-spanning: one piece ends at L, the other starts at 1
+        tail = next(p for p in parts if p[1] == L)
+        head = next(p for p in parts if p[0] == 1)
+        return [(tail[0], head[1], tail[2], tail[3])]
+    out: list[list] = []
+    for s, e, strand, a in sorted(parts, key=lambda p: p[0]):
+        if out and strand == out[-1][2] and s - out[-1][1] <= MAX_PIECE_GAP:
+            out[-1][1] = max(out[-1][1], e)
+        else:
+            out.append([s, e, strand, a])
+    return [tuple(x) for x in out]
+
+
+def _add_gff_feature(ref: Reference, sid: str, ftype: str, start: int, end: int, strand: int, a: dict) -> None:
+    alias = a.get("Alias", "")
+    name = a.get("Name", "")
+    locus = alias or a.get("locus_tag", "") or a.get("ID", "")
+    ref.features.setdefault(sid, []).append(Feature(
+        seq_id=sid, type="CDS" if ftype == "fCDS" else ftype, start=start, end=end,
+        strand=strand, locus_tag=locus,
+        name=name if name and name != locus else "",
+        product=a.get("Note", "") or a.get("product", ""),
+        pseudo=ftype == "fCDS" or a.get("pseudo") in ("true", "1"),
+        transl_table=int(a.get("transl_table", 11) or 11),
+    ))
 
 
 # --------------------------------------------------------------- GenBank
@@ -326,6 +343,18 @@ def load_reference(path: str | Path) -> Reference:
 
 
 def find_run_reference(run_dir: Path) -> Path | None:
+    """The best reference for drawing a run: the original GenBank file when breseqy started the run
+    and the file is still there (it keeps notes breseq's GFF copy drops, like signal peptides and
+    heme sites), otherwise breseq's data/reference.gff3."""
+    try:
+        import json
+        refs = json.loads((run_dir / "breseqy_run.json").read_text())["config"]["references"]
+        if len(refs) == 1 and Path(refs[0]).is_file():
+            with open(refs[0], encoding="utf-8", errors="replace") as fh:
+                if fh.read(5) == "LOCUS":
+                    return Path(refs[0])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     for cand in (run_dir / "data" / "reference.gff3", run_dir.parent / "data" / "reference.gff3"):
         if cand.exists():
             return cand

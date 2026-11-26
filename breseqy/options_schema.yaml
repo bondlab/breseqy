@@ -53,15 +53,6 @@ groups:
           Analyze a subset of the reads giving roughly this coverage of the
           reference. 60–120× usually speeds things up with no loss of sensitivity
           for clonal samples. Small values (10–20×) are handy for quick test runs.
-      - key: contig_reference
-        flag: -c
-        type: files
-        basic: true
-        label: Contig reference files
-        help: >-
-          Extra reference files whose sequences are all expected at the same copy
-          number (e.g. many contigs from a draft assembly). They share one
-          coverage model, which helps when some contigs are very short.
       - key: targeted_sequencing
         flag: -t
         type: bool
@@ -142,6 +133,14 @@ groups:
   - id: reference
     title: Reference
     options:
+      - key: contig_reference
+        flag: -c
+        type: files
+        label: Contig reference files
+        help: >-
+          Extra reference files whose sequences are all expected at the same copy
+          number (e.g. many contigs from a draft assembly). They share one
+          coverage model, which helps when some contigs are very short.
       - key: junction_only_reference
         flag: -s
         type: files

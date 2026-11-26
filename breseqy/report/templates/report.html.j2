@@ -83,7 +83,8 @@
     · reference {{ reference }}{% if program %} · {{ program }}{% endif %}
   </div>
   <div class="meta links" style="margin-top:6px">
-    {% if breseq_index %}<a href="{{ breseq_index }}">breseq's own results page</a>{% endif %}
+    {% for pg in figure_pages %}<a href="{{ pg.filename }}"><b>{{ pg.title }}</b> ({{ pg.count }})</a>{% endfor %}
+    {% if breseq_index %}<a href="{{ breseq_index }}"><b>Full breseq report</b> (breseq's index.html)</a>{% else %}<span title="This folder has no output/index.html from breseq">Full breseq report: not found in this folder</span>{% endif %}
     {% if pdf_name %}<a href="{{ pdf_name }}">All figures (PDF)</a>{% endif %}
     <a href="mutations.tsv">Table (TSV for Excel)</a>
   </div>

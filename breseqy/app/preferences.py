@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
+from breseqy.app.widgets import help_style
 from breseqy.report.interpro import CACHE_DIR
 from breseqy.report.proteins import InterProSettings
 
@@ -59,25 +60,29 @@ class PreferencesDialog(QDialog):
 
         self.online = QCheckBox("Look up protein domains online (InterPro, EMBL-EBI)")
         self.online.setChecked(s.online)
+        self.online.setToolTip("When on, reports show protein domains, signal peptides and transmembrane "
+                               "helices from InterPro. Only checksums of affected proteins are sent")
         lookup_help = QLabel(EXPLAIN_LOOKUP)
         lookup_help.setWordWrap(True)
-        lookup_help.setStyleSheet("color: palette(mid);")
+        lookup_help.setStyleSheet(help_style())
 
         self.email = QLineEdit(s.email)
         self.email.setPlaceholderText("you@university.edu (optional)")
         email_help = QLabel(EXPLAIN_EMAIL)
         email_help.setWordWrap(True)
-        email_help.setStyleSheet("color: palette(mid);")
+        email_help.setStyleSheet(help_style())
         self.wait = QSpinBox()
         self.wait.setRange(1, 120)
         self.wait.setValue(int(s.max_wait // 60))
         self.wait.setSuffix(" minutes")
 
         clear = QPushButton("Clear saved protein lookups")
+        clear.setToolTip("Forget the protein domains saved on this Mac, so the next report looks them "
+                         "up again (use this if InterPro has been updated)")
         clear.clicked.connect(self._clear_cache)
         n = len(list(CACHE_DIR.glob("*.json"))) if CACHE_DIR.exists() else 0
         self.cache_label = QLabel(f"{n} protein(s) saved in {CACHE_DIR}")
-        self.cache_label.setStyleSheet("color: palette(mid);")
+        self.cache_label.setStyleSheet(help_style())
 
         box = QGroupBox("Protein domains")
         form = QFormLayout(box)

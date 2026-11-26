@@ -47,6 +47,7 @@ where each mutation falls in its gene and protein.</p>
   <li><a href="#compare">Comparing samples</a></li>
   <li><a href="#trouble">Troubleshooting</a></li>
   <li><a href="#cite">Citing and licenses</a></li>
+  <li><a href="#checks">Everything breseqy checks and fixes</a></li>
 </ol></nav>
 
 <h2 id="install">1. Installing and first launch</h2>
@@ -67,15 +68,52 @@ genome with two planted mutations, runs breseq and builds a report in under a mi
 <ol>
   <li><b>Reference genome(s):</b> drag in the reference, ideally a <b>GenBank</b> file (<code>.gbk</code>/<code>.gb</code>).
       From NCBI, download it as “GenBank (full)” so it includes genes and sequence. Add plasmids as extra files.</li>
-  <li><b>Read files:</b> drag in your FASTQ files (<code>.fastq</code> or <code>.fastq.gz</code>). For paired reads,
-      add <b>both</b> R1 and R2.</li>
+  <li><b>Read files:</b> drag in your FASTQ files (<code>.fastq</code> or <code>.fastq.gz</code>). breseq uses every
+      read on its own and ignores pairing, so add R1 and R2 if you have both, but one is fine too.</li>
   <li><b>Sample name</b> and <b>Save results in</b> are filled in for you; change them if you like.</li>
   <li>Click <b>Run breseq</b>. The progress bar shows breseq's 15 steps; a typical bacterial sample takes
       10–60 minutes.</li>
 </ol>
-<p>Before starting, breseqy checks your files and explains any problem in plain English (for example, a GenBank
-file with no genes, or an R1 file without its R2 partner). <b>Cancel</b> stops breseq; running again in the same
-folder picks up where it stopped.</p>
+<p>Before starting, breseqy checks your files and explains any problem in plain English:</p>
+<ul>
+  <li><b>Reference problems it can fix.</b> Windows line endings, a LOCUS line with the name and length run
+      together or the wrong length, letters other than A/C/G/T/N in the sequence, a stray or too-short <code>source</code> feature, CDS whose
+      length isn't a multiple of 3 (marked <code>/pseudo</code>, as breseq recommends), and the same
+      <code>locus_tag</code> used for genes in different places (for example every copy of an IS element tagged
+      GSU0046), and sequence names with odd characters (such as NCBI's <code>gi|…|ref|…|</code>) or used twice,
+      in one file or across files. FASTA references get the name, letter and empty-sequence checks. breseqy lists
+      the problems and offers <b>Fix and Use the Copy</b>: it saves <code>NAME_breseqy.gbk</code> (or
+      <code>.fasta</code>) next to your file (yours isn't changed) and uses that. If you pick the original again
+      later, breseqy offers the fixed copy it made before.</li>
+  <li><b>Read files on a network, external or cloud drive.</b> breseq reads them for the whole run, so a drive that
+      disconnects or sleeps (or an iCloud/Google Drive file still downloading) makes it fail. breseqy offers
+      <b>Copy to This Mac</b>, which copies them into the results folder (<code>reads/</code>) first.</li>
+  <li><b>Damaged read files.</b> Each read file is read to the end (a few seconds per GB) to catch files cut short
+      while downloading or copying, which would otherwise fail hours into a run. A file is only checked again if it
+      changes.</li>
+  <li><b>Protein-domain search.</b> See <a href="#domains">section 6</a>.</li>
+</ul>
+<p><b>Keep this Mac awake while breseq runs</b> (under Options, on by default) stops the Mac sleeping during a
+run or a queue; the screen can still turn off. Keep laptops plugged in. <b>Cancel</b> stops breseq; running again in
+the same folder picks up where it stopped.</p>
+<p>When breseq finishes, breseqy checks how many reads matched the reference and the average coverage. If fewer
+than 70% of reads matched (wrong reference strain or contamination?) or coverage is under 20×, it warns you, and the
+warning is also at the top of the report. At low coverage (including runs limited with “Only use enough reads for
+… coverage”), many <b>missing-coverage regions are chance gaps</b> where no reads happened to land; the report says
+so, and if there are more than 30 they're listed in the table instead of drawn.</p>
+
+<h3 id="unmapped">Reads that don't match the reference</h3>
+<p>breseq sets aside reads it can't place on the reference. breseqy checks them for DNA your strain has but the
+reference lacks: a <b>missing plasmid</b>, phage, or inserted DNA such as a marker cassette. It ignores reads that
+are just reference DNA that failed to map (e.g. next to the poly-G tails 2-colour Illumina machines produce), and
+estimates the size and coverage of what's left. Coverage like the chromosome's means it's in every cell (likely a
+plasmid or insertion); much lower suggests contamination. The finding is at the top of the report.</p>
+<p>With <b>Save reads that don't match the reference</b> (under Options, on by default) breseqy also makes a
+folder <code>unmapped_reads/</code> in the results with the reads (<code>.fastq.gz</code>), a README, and
+<code>nonreference_contigs.fasta</code>: the extra DNA pieced together into contigs. Paste those into
+<a href="https://blast.ncbi.nlm.nih.gov/">NCBI BLAST</a> to see what they are. To check a suspected plasmid, start a
+New run with the unmapped reads as reads and the plasmid as reference; for a full assembly, use SPAdes or Unicycler
+(for example on Galaxy). The README explains each step.</p>
 <p>When breseq finishes, breseqy makes its report and opens it. <b>Open report</b> reopens it; <b>breseq page</b>
 opens breseq's own results page.</p>
 
@@ -88,9 +126,13 @@ opens breseq's own results page.</p>
   <tr><td>Reads are Oxford Nanopore</td><td>Nanopore reads basecalled in fast mode.</td></tr>
   <tr><td>Only use enough reads for … coverage</td><td>Speeds up runs; 60–120× is plenty for a clone. Use 10–20× for
       a quick test.</td></tr>
-  <tr><td>Contig reference files</td><td>Many contigs from a draft assembly (they share one coverage model).</td></tr>
   <tr><td>Targeted / amplicon sequencing</td><td>Deep sequencing of selected regions.</td></tr>
+  <tr><td>Configure Domain Search…</td><td>Opens the protein-domain settings (same as Preferences). The dot
+      next to it shows whether InterPro can be reached: green = working, red = not reachable, grey = turned off.
+      breseqy tests it again just before each run and asks what to do if it fails.</td></tr>
 </table>
+<p><b>Contig reference files</b> (many contigs from a draft assembly that share one coverage model) are under
+<b>Advanced options › Reference</b>.</p>
 <p><b>Advanced options</b> hold every other breseq setting, grouped into tabs. Hover over any option to see what
 it does. An empty box means “use breseq's default”, shown in grey. The <b>Command</b> box shows the exact breseq
 command, if you want to note it in a methods section.</p>
@@ -99,7 +141,13 @@ command, if you want to note it in a methods section.</p>
 
 <h2 id="report">4. Reading the report</h2>
 <p>The report (<code>breseqy_report/report.html</code> inside the results folder) opens in your web browser and
-works offline. From top to bottom:</p>
+works offline.</p>
+<p><b>Figure pages.</b> For a quicker read, breseqy also makes four pages with each change described on the left
+and its figure on the right (click a figure to enlarge it): <b>Protein changes</b>, <b>Intergenic</b>,
+<b>Junctions</b> (new junctions breseq didn't assign to a mutation) and <b>Other</b> (silent changes, possible
+sequencing errors and unassigned missing coverage). Links to them, with counts, are added at the top of breseq's own
+<code>output/index.html</code> and of the full report.</p>
+<p>The full report, from top to bottom:</p>
 <ul>
   <li><b>Changes most likely to matter</b>: a short list to read first.</li>
   <li><b>Where the mutations are</b>: the genome with a mark for each change. Click a mark to jump to it.</li>
@@ -158,6 +206,7 @@ turned on, breseqy sends only a checksum (MD5) of each affected protein to Inter
 sequences or reads. If you also enter an <b>email address</b>, proteins InterPro hasn't seen are sent to
 InterProScan (this sends the protein sequence, as EBI requires an email for it). Results are saved on your
 Mac so each protein is looked up once. You're asked about this the first time you make a report.</div>
+<p>Before each run (and when you start the queue), breseqy checks InterPro by looking up one well-known protein (<i>G. sulfurreducens</i> DnaA, by its checksum). If that fails you can configure it again, run without domains (the report then shows only your GenBank annotations; remake it later with <b>File › Make Report for an Existing breseq Folder</b>), or cancel.</p>
 
 <h2 id="batch">7. Many samples: the queue</h2>
 <ol>
@@ -185,6 +234,10 @@ finished results folders that used the same reference). <code>comparison.html</c
   <tr><td>breseqy won't open</td><td>See <a href="#install">step 2 of installing</a> (right-click › Open, or Open
       Anyway in Privacy &amp; Security).</td></tr>
   <tr><td>Not sure it's working</td><td><b>Help › Test breseqy Installation</b>.</td></tr>
+  <tr><td>“is cut short” / “is damaged” for a read file</td><td>The file is incomplete. Copy or download it again
+      from the sequencing facility; the original is usually fine.</td></tr>
+  <tr><td>“Only N% of reads matched the reference”</td><td>Check that the reference is the strain you sequenced
+      (and includes its plasmids), and that the sample isn't contaminated.</td></tr>
   <tr><td>breseq stopped with an error</td><td>Read the last lines of the log at the bottom of the window. Common
       causes: reads that don't match the reference, a reference without sequence, or a full disk. The full log is
       saved as <code>breseqy_run.log</code> in the results folder.</td></tr>
@@ -207,6 +260,103 @@ For protein domains: InterPro (Blum M <i>et al.</i>, <i>Nucleic Acids Res.</i>).
 <p>breseqy is free software under the GNU General Public License v3.0 or later. It includes breseq
 (Barrick lab), bowtie2, R, Python, Qt and other open-source software, each under its own license. See
 <b>Help › Licenses</b>.</p>
+
+<h2 id="checks">11. Everything breseqy checks and fixes</h2>
+<p>A complete list of the problems breseqy looks for, and what it does about each. “Stops” means the run doesn't
+start until it's fixed; “Warns” asks whether to run anyway. Your original files are never changed: fixes go into a
+copy named <code>NAME_breseqy.gbk</code> (or <code>.fasta</code>) next to the original.</p>
+
+<h3>Reference files: problems breseqy fixes</h3>
+<table>
+  <tr><th>Problem</th><th>What breseqy does</th></tr>
+  <tr><td>Invisible byte-order mark at the start of the file (Windows editors)</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: removed.</td></tr>
+  <tr><td>Windows (CRLF) or old-Mac (CR) line endings</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: converted to normal line endings.</td></tr>
+  <tr><td>LOCUS line with the name and length run together (<code>AE017180.33812553 bp</code>, some Geneious/SnapGene exports)</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: split, using the real sequence length to find where the name ends.</td></tr>
+  <tr><td>LOCUS line with no length, or a length that doesn't match the sequence under ORIGIN</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: set to the real length.</td></tr>
+  <tr><td>The same <code>/locus_tag</code> on genes in different places (e.g. every IS copy tagged GSU0046), which made breseq and breseqy treat them as one huge gene</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: later copies renamed <code>TAG_2</code>, <code>TAG_3</code>, …; a gene and its CDS at one place keep the same name.</td></tr>
+  <tr><td>A <code>source</code> feature that covers only part of the sequence (breseq reads its end as the genome length)</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: a short one starting at 1 is stretched to the full length; a stray one in the middle becomes a <code>misc_feature</code>, keeping its notes.</td></tr>
+  <tr><td>CDS whose length isn't a multiple of 3 (breseq warns its translations of mutations there may be wrong)</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: marked <code>/pseudo</code>, as breseq recommends. Genes marked as ribosomal slippage or trans-splicing are left alone.</td></tr>
+  <tr><td>Letters other than A, C, G, T, N in the sequence (IUPAC codes like R or Y, dashes, digits)</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: replaced with N.</td></tr>
+  <tr><td>Sequence names with characters breseq can mangle (spaces, <code>|</code>, NCBI <code>gi|…|ref|NC_000913.2|</code> headers)</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: replaced with a clean name (for NCBI headers, the accession), noting the old name in FASTA headers.</td></tr>
+  <tr><td>The same sequence name twice, in one file or across reference files</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: later ones renamed <code>NAME_2</code>, …</td></tr>
+  <tr><td>FASTA record with a name but no sequence</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: left out.</td></tr>
+  <tr><td>A fixed copy made earlier is next to the file</td><td>Offers <b>Use the Fixed Copy</b> instead of fixing again.</td></tr>
+</table>
+
+<h3>Reference files: problems breseqy reports</h3>
+<table>
+  <tr><th>Problem</th><th>What breseqy does</th></tr>
+  <tr><td>Protein GenBank file (amino acids, not DNA)</td><td>Stops: breseq needs the nucleotide record.</td></tr>
+  <tr><td>GenBank file with no sequence length / no sequence</td><td>Stops and explains.</td></tr>
+  <tr><td>GFF3 file without a <code>##FASTA</code> sequence section</td><td>Stops: use the GenBank file instead.</td></tr>
+  <tr><td>Compressed (<code>.gz</code>) reference</td><td>Stops: decompress it first.</td></tr>
+  <tr><td>File that isn't GenBank, GFF3 or FASTA</td><td>Stops and explains.</td></tr>
+  <tr><td>GenBank file with no genes (CDS)</td><td>Warns: mutations can't be linked to genes; download “GenBank (full)” from NCBI.</td></tr>
+  <tr><td>No reference has any gene annotation (all FASTA)</td><td>Warns: no gene or protein drawings.</td></tr>
+</table>
+
+<h3>Read files</h3>
+<table>
+  <tr><th>Problem</th><th>What breseqy does</th></tr>
+  <tr><td>Read file cut short while downloading or copying (compressed data ends early)</td><td>Reads every file to the end before the run; <b>stops</b> with a plain explanation instead of failing hours in. Unchanged files aren't checked twice.</td></tr>
+  <tr><td>Corrupt compressed data, or a last read that's incomplete, or an empty file</td><td>Same: stops before the run.</td></tr>
+  <tr><td>Files made by joining several <code>.gz</code> files</td><td>Accepted (counted as one file).</td></tr>
+  <tr><td>BAM file</td><td>Stops: breseq needs FASTQ (or SAM with the aligned-SAM option).</td></tr>
+  <tr><td>SAM file without <b>Inputs are aligned SAM files</b>, or that option on with non-SAM files</td><td>Stops and says which option to change.</td></tr>
+  <tr><td>File that isn't FASTQ</td><td>Stops and explains.</td></tr>
+  <tr><td>Nearly empty read file (under 1 kB)</td><td>Warns.</td></tr>
+  <tr><td>Very long reads (≥1,000 bp) without the Nanopore option</td><td>Warns: turn on the Nanopore option.</td></tr>
+  <tr><td>The same file added twice, or a file used as both reference and reads</td><td>Stops.</td></tr>
+  <tr><td>Only R1 or only R2 of a pair</td><td>A note in the log only: breseq doesn't use pairing.</td></tr>
+  <tr><td>Reads on a network, external/USB, or cloud-synced drive (iCloud, Google Drive, Dropbox)</td><td>Offers <b>Copy to This Mac</b> (into <code>reads/</code> in the results folder), checking free space first. The queue warns before starting.</td></tr>
+  <tr><td>Queue: some samples have a damaged read file</td><td>Only those samples are marked Failed; the rest run.</td></tr>
+</table>
+
+<h3>The results folder</h3>
+<table>
+  <tr><th>Problem</th><th>What breseqy does</th></tr>
+  <tr><td>Results folder can't be written to</td><td>Stops: choose another place.</td></tr>
+  <tr><td>Not enough disk space (less than about 3× the size of the reads)</td><td>Warns before the run.</td></tr>
+  <tr><td>The results folder path is actually a file</td><td>Stops.</td></tr>
+  <tr><td>The folder already has breseq results</td><td>Asks; breseq reuses finished steps (resumes).</td></tr>
+  <tr><td>Results being saved on a network or external drive</td><td>A note in the log: keep it connected.</td></tr>
+</table>
+
+<h3>While breseq runs</h3>
+<table>
+  <tr><th>Problem</th><th>What breseqy does</th></tr>
+  <tr><td>Protein-domain search (InterPro) not reachable</td><td>Tests InterPro with a known protein before each run and queue start: green/red/grey dot; on failure offers Configure Again, Run Without Domains or Cancel.</td></tr>
+  <tr><td>Mac going to sleep during a long run</td><td><b>Keep this Mac awake</b> (on by default) holds off sleep until breseq exits, even if breseqy crashes.</td></tr>
+  <tr><td>Cancelling</td><td>Stops breseq and everything it started (bowtie2, R); running again in the same folder resumes.</td></tr>
+  <tr><td>breseqy quits or crashes while the queue is running</td><td>Samples that were running go back to Waiting next launch.</td></tr>
+  <tr><td>First launch / engine missing</td><td>Unpacks the built-in breseq, bowtie2 and R (one time); <b>Help › Test breseqy Installation</b> runs a small check.</td></tr>
+  <tr><td>Spaces in paths and conflicting software on the Mac (other R or conda installs)</td><td>The engine lives in a folder without spaces (<code>~/Library/breseqy</code>) and runs with its own clean settings.</td></tr>
+</table>
+
+<h3>After breseq finishes</h3>
+<table>
+  <tr><th>Problem</th><th>What breseqy does</th></tr>
+  <tr><td>Few reads match the reference (under 70%)</td><td>Warns (wrong strain? contamination? poor reads?) in a box, the log, and at the top of the report.</td></tr>
+  <tr><td>Coverage under 20×</td><td>Warns, unless you limited coverage on purpose.</td></tr>
+  <tr><td>Many missing-coverage regions at low coverage (chance gaps, not deletions)</td><td>Says so at the top of the report; more than 30 are listed in the table instead of drawn.</td></tr>
+  <tr><td>DNA in the sample that's missing from the reference (a plasmid, phage, inserted cassette)</td><td>Checks the reads breseq couldn't place: masks poly-G and other long single-letter runs, ignores reference DNA that just failed to map, estimates size and coverage, and pieces the extra DNA into contigs (<code>unmapped_reads/nonreference_contigs.fasta</code>) to BLAST.</td></tr>
+  <tr><td>Unmatched reads hard to find</td><td>With <b>Save reads that don't match the reference</b>: copied to <code>unmapped_reads/</code> (compressed) with a README on assembling them or mapping them to a plasmid.</td></tr>
+</table>
+
+<h3>Making the report</h3>
+<table>
+  <tr><th>Problem</th><th>What breseqy does</th></tr>
+  <tr><td>breseq's copy of the reference loses annotations (signal peptides, heme sites)</td><td>Uses the original GenBank file recorded for the run, if it's still there; otherwise breseq's <code>data/reference.gff3</code>.</td></tr>
+  <tr><td>Sequence names differ between breseq and the GenBank file</td><td>Matched by sequence length, with a note.</td></tr>
+  <tr><td>Genes split into pieces, or spanning the origin of a circular chromosome</td><td>Joined into one gene; pieces more than 5 kb apart are kept as separate genes.</td></tr>
+  <tr><td>Folder has no <code>data/reference.gff3</code> (only <code>output/</code> was kept)</td><td>Asks for the GenBank file.</td></tr>
+  <tr><td>Junction across the origin of a circular chromosome</td><td>Not reported as a mutation.</td></tr>
+  <tr><td>Pairs of junctions breseq left unassigned</td><td>Interpreted as IS insertions or deletions where they fit; shown as leads to check.</td></tr>
+  <tr><td>Link from breseq's <code>index.html</code></td><td>Added once (replaced, never duplicated, on rebuild) without changing anything else; if breseq's page is missing the report says so.</td></tr>
+  <tr><td>Results folder is read-only</td><td>The report is still made; a note says the link couldn't be added.</td></tr>
+  <tr><td>InterPro lookups fail, a protein isn't in InterPro yet, or InterProScan jobs are still running</td><td>Noted at the top of the report; results already found are kept and saved on the Mac.</td></tr>
+  <tr><td>Email address for InterProScan typed wrongly</td><td>Preferences checks it looks like an email before saving.</td></tr>
+</table>
 </main>
 </body>
 </html>

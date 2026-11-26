@@ -1,16 +1,22 @@
 """Pre-flight checks on reference and read files, in plain English.
 
-These only read file headers, so they're fast enough to run when the user
+preflight() only reads file headers, so it's fast enough to run when the user
 clicks Run. Errors block the run; warnings ask "run anyway?".
+
+verify_reads() reads each read file to the end (seconds per GB) to catch files that were
+cut short while downloading or copying, which would otherwise only show up hours into a run.
 """
 from __future__ import annotations
 
 import gzip
+import json
 import os
 import re
 import shutil
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 ERROR, WARNING, INFO = "error", "warning", "info"
 
@@ -243,8 +249,8 @@ def preflight(references: list[str], reads: list[str], output_dir: str,
             pf.add(WARNING, f"{name} has long reads ({info.first_read_length:,} bp). If these are "
                             "Oxford Nanopore reads from fast basecalling, turn on the nanopore option.")
 
-    # pairing (breseq treats mates as single reads, but a missing mate usually
-    # means the user forgot a file)
+    # pairing: breseq uses every read on its own and ignores pairing, so a lone R1 or R2 is fine.
+    # It's still worth a line in the log, in case a file was forgotten.
     mates: dict[str, set[str]] = {}
     for path in reads:
         k = mate_key(path)
@@ -254,8 +260,8 @@ def preflight(references: list[str], reads: list[str], output_dir: str,
         if have != {"1", "2"}:
             missing = "R2" if "1" in have else "R1"
             sample = next(Path(p).name for p in reads if (mate_key(p) or ("",))[0] == key)
-            pf.add(WARNING, f"{sample} looks like one half of a read pair, but its {missing} "
-                            "partner wasn't added. Add both files if you have them.")
+            pf.add(INFO, f"Note: {sample} looks like one half of a read pair and its {missing} file "
+                         "wasn't added. That's fine for breseq, which doesn't use pairing.")
 
     # output folder
     if output_dir:
@@ -274,3 +280,229 @@ def preflight(references: list[str], reads: list[str], output_dir: str,
         if out.exists() and out.is_file():
             pf.add(ERROR, f"{out} is a file, not a folder.")
     return pf
+
+
+# ------------------------------------------------------------ full read check
+VERIFIED_CACHE = Path.home() / "Library" / "breseqy" / "verified_reads.json"
+CHUNK = 8 << 20
+
+
+@dataclass
+class ReadCheck:
+    path: str
+    ok: bool
+    reads: int = 0
+    message: str = ""
+    cached: bool = False
+
+
+def _file_key(p: Path) -> str:
+    st = p.stat()
+    return f"{st.st_size}:{int(st.st_mtime)}"
+
+
+def _load_cache(cache: Path) -> dict:
+    try:
+        return json.loads(cache.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def check_read_file(path: str | Path, progress: Callable[[float], None] | None = None) -> ReadCheck:
+    """Read a FASTQ (.gz or plain) to the end. Catches truncated or corrupt gzip data and a
+    last read that was cut off. Never raises."""
+    p = Path(path)
+    name = p.name
+    try:
+        size = p.stat().st_size
+        gz = _is_gzip(p)
+        newlines = 0
+        last = b""
+        with open(p, "rb") as raw:
+            if gz:
+                d = zlib.decompressobj(zlib.MAX_WBITS | 16)
+                while True:
+                    block = raw.read(CHUNK)
+                    if not block:
+                        break
+                    data = d.decompress(block)
+                    while d.unused_data:              # files made by joining several .gz files
+                        rest = d.unused_data
+                        d = zlib.decompressobj(zlib.MAX_WBITS | 16)
+                        data += d.decompress(rest)
+                    newlines += data.count(b"\n")
+                    if data:
+                        last = data[-1:]
+                    if progress and size:
+                        progress(raw.tell() / size)
+                if not d.eof:
+                    return ReadCheck(str(p), False, newlines // 4,
+                                     f"{name} is cut short: the compressed file ends in the middle "
+                                     "(the download or copy probably didn't finish). Copy it again from "
+                                     "the original source.")
+            else:
+                while True:
+                    block = raw.read(CHUNK)
+                    if not block:
+                        break
+                    newlines += block.count(b"\n")
+                    last = block[-1:]
+                    if progress and size:
+                        progress(raw.tell() / size)
+    except zlib.error as exc:
+        return ReadCheck(str(p), False, 0, f"{name} is damaged: the compressed data is corrupt ({exc}). "
+                                           "Copy it again from the original source.")
+    except OSError as exc:
+        return ReadCheck(str(p), False, 0, f"{name} couldn't be read ({exc.strerror or exc}).")
+    lines = newlines + (1 if last and last != b"\n" else 0)
+    if lines == 0:
+        return ReadCheck(str(p), False, 0, f"{name} is empty.")
+    if lines % 4:
+        return ReadCheck(str(p), False, lines // 4,
+                         f"{name} ends with an incomplete read ({lines:,} lines, which isn't a multiple of 4). "
+                         "The file was probably cut short; copy it again from the original source.")
+    return ReadCheck(str(p), True, lines // 4)
+
+
+def verify_reads(paths: list[str], progress: Callable[[str, int, int], None] | None = None,
+                 cache: Path = VERIFIED_CACHE) -> list[ReadCheck]:
+    """check_read_file for each path, skipping files already checked and unchanged since.
+    progress(message, percent, 100) is called as files are read."""
+    seen = _load_cache(cache)
+    results = []
+    for n, path in enumerate(paths, 1):
+        p = Path(path)
+        try:
+            key = _file_key(p)
+        except OSError:
+            key = None
+        if key and seen.get(str(p), {}).get("key") == key:
+            results.append(ReadCheck(str(p), True, seen[str(p)].get("reads", 0), cached=True))
+            continue
+
+        def prog(frac, n=n, p=p):
+            if progress:
+                progress(f"Checking read file {n} of {len(paths)} ({p.name})", int(frac * 100), 100)
+
+        prog(0)
+        r = check_read_file(p, prog)
+        results.append(r)
+        if r.ok and key:
+            seen[str(p)] = {"key": key, "reads": r.reads}
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cache.with_suffix(".tmp")
+        tmp.write_text(json.dumps(seen))
+        tmp.replace(cache)
+    except OSError:
+        pass
+    return results
+
+
+# ------------------------------------------------------------ where files live
+NETWORK_FS = {"smbfs", "afpfs", "nfs", "webdav", "cifs", "ftp", "macfuse", "osxfuse", "fusefs"}
+CLOUD_DIRS = (Path.home() / "Library" / "CloudStorage", Path.home() / "Library" / "Mobile Documents")
+_MOUNT_RE = re.compile(r"^(.+?) on (.+) \(([\w-]+)[,)]")
+
+
+@dataclass
+class DriveInfo:
+    kind: str          # internal | external | network | cloud
+    volume: str        # what to call it in messages
+    mountpoint: str = "/"
+
+    @property
+    def risky(self) -> bool:
+        return self.kind != "internal"
+
+    def describe(self) -> str:
+        return {"external": f"the external drive “{self.volume}”",
+                "network": f"the network drive “{self.volume}”",
+                "cloud": f"a cloud-synced folder ({self.volume})"}.get(self.kind, "this Mac")
+
+
+def list_mounts() -> list[tuple[str, str, str]]:
+    import subprocess
+    try:
+        out = subprocess.run(["/sbin/mount"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [m.groups() for m in map(_MOUNT_RE.match, out.splitlines()) if m]
+
+
+_INTERNAL_CACHE: dict[str, bool] = {}
+
+
+def _is_internal(mountpoint: str) -> bool:
+    if mountpoint not in _INTERNAL_CACHE:
+        import plistlib
+        import subprocess
+        try:
+            raw = subprocess.run(["/usr/sbin/diskutil", "info", "-plist", mountpoint], capture_output=True,
+                                 timeout=15).stdout
+            d = plistlib.loads(raw)
+            _INTERNAL_CACHE[mountpoint] = bool(d.get("Internal")) and not d.get("RemovableMedia") \
+                and not d.get("Ejectable")
+        except Exception:   # diskutil missing or odd output: don't block anything
+            _INTERNAL_CACHE[mountpoint] = True
+    return _INTERNAL_CACHE[mountpoint]
+
+
+def drive_info(path: str | Path, mounts: list[tuple[str, str, str]] | None = None) -> DriveInfo:
+    """Is this file on the Mac's own disk, an external/USB drive, a network share or a cloud folder?
+    Long runs read the reads for hours; a drive that sleeps, unplugs or disconnects makes breseq fail."""
+    p = Path(path).expanduser()
+    try:
+        p = p.resolve()
+    except OSError:
+        pass
+    for c in CLOUD_DIRS:
+        try:
+            rel = p.relative_to(c)
+        except ValueError:
+            continue
+        if c.name == "Mobile Documents":
+            label = "iCloud Drive"
+        else:   # CloudStorage/GoogleDrive-account, Dropbox, OneDrive-Personal ...
+            label = (rel.parts[0].split("-")[0] if rel.parts else "cloud storage")
+        return DriveInfo("cloud", label, str(c))
+    mounts = list_mounts() if mounts is None else mounts
+    best = ("", "/", "apfs")
+    for dev, mp, fs in mounts:
+        if (str(p) == mp or str(p).startswith(mp.rstrip("/") + "/")) and len(mp) > len(best[1]):
+            best = (dev, mp, fs)
+    dev, mp, fs = best
+    name = Path(mp).name or "Macintosh HD"
+    if fs.lower() in NETWORK_FS or dev.startswith("//"):
+        return DriveInfo("network", name, mp)
+    if mp.startswith("/Volumes/") and not _is_internal(mp):
+        return DriveInfo("external", name, mp)
+    return DriveInfo("internal", name, mp)
+
+
+def copy_files(paths: list[str], dest: Path, progress: Callable[[str, int, int], None] | None = None) -> list[str]:
+    """Copy files into dest (skipping ones already there with the same size), reporting progress
+    as percent of all bytes. Returns the new paths."""
+    dest.mkdir(parents=True, exist_ok=True)
+    total = sum(Path(p).stat().st_size for p in paths) or 1
+    done = 0
+    out = []
+    for p in map(Path, paths):
+        target = dest / p.name
+        size = p.stat().st_size
+        if not (target.exists() and target.stat().st_size == size):
+            tmp = target.with_name(target.name + ".part")
+            with open(p, "rb") as fi, open(tmp, "wb") as fo:
+                while True:
+                    block = fi.read(CHUNK)
+                    if not block:
+                        break
+                    fo.write(block)
+                    done += len(block)
+                    if progress:
+                        progress(f"Copying {p.name} to this Mac", int(100 * done / total), 100)
+            tmp.replace(target)
+        else:
+            done += size
+        out.append(str(target))
+    return out

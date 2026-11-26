@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QLineEdit, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from breseqy.app.widgets import FileList
+from breseqy.app.widgets import FileList, help_style
 from breseqy.engine.schema import EMPTY_TOKEN, Group, Option, Schema
 
 
@@ -125,7 +125,7 @@ class OptionsForm(QWidget):
         if note:
             lbl = QLabel(note)
             lbl.setWordWrap(True)
-            lbl.setStyleSheet("color: palette(mid);")
+            lbl.setStyleSheet(help_style())
             outer.addWidget(lbl)
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)

@@ -13,15 +13,17 @@ class ReportWorker(QObject):
     done = Signal(object)        # ReportResult
     failed = Signal(str)
 
-    def __init__(self, run_dir: str, reference: str | None = None, interpro=None):
+    def __init__(self, run_dir: str, reference: str | None = None, interpro=None, save_unmapped: bool = True):
         super().__init__()
         self.run_dir = run_dir
         self.reference = reference
         self.interpro = interpro
+        self.save_unmapped = save_unmapped
 
     def run(self) -> None:
         try:
             res = build_report(self.run_dir, self.reference, interpro=self.interpro,
+                               save_unmapped=self.save_unmapped,
                                progress=lambda m, i, n: self.progress.emit((m, i, n)))
             self.done.emit(res)
         except ReportError as exc:
@@ -51,9 +53,9 @@ def _wire(parent, worker, on_progress, on_done, on_failed, spread_progress: bool
 
 
 def start_report(parent, run_dir: str, reference: str | None, on_progress, on_done, on_failed,
-                 interpro=None) -> QThread:
+                 interpro=None, save_unmapped: bool = True) -> QThread:
     thread = QThread(parent)
-    worker = ReportWorker(run_dir, reference, interpro)
+    worker = ReportWorker(run_dir, reference, interpro, save_unmapped)
     worker.moveToThread(thread)
     thread.started.connect(worker.run)
     thread._relay = _wire(parent, worker, lambda a: on_progress(*a), on_done, on_failed, False)

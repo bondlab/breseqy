@@ -79,3 +79,56 @@ def test_insertion_readthrough_and_knockout(tmp_path):
     assert ups and ups[0].gene == "geneB" and "3′ part of geneB" in ups[0].text
     assert "may increase expression of geneB" in e.sentence
     assert rank_events([e])[0].extra["tier"] == 1   # still a gene disruption first
+
+
+def test_link_into_breseq_index_is_idempotent(tmp_path):
+    from breseqy.report.report import figure_pages, link_into_breseq_index
+    out = tmp_path / "output"
+    out.mkdir()
+    page = ('<a href="output.gd">genome diff</a> | \n<a href="log.txt">command line log</a>\n'
+            '</td></tr></table>\n<p>caf\xe9</p>\n')
+    idx = out / "index.html"
+    idx.write_bytes(page.encode("latin-1"))
+    rep = tmp_path / "breseqy_report"
+    pages = figure_pages([], [])
+    for _ in range(2):
+        assert link_into_breseq_index(idx, rep, pages, rep / "report.html")
+    text = idx.read_bytes().decode("latin-1")
+    assert text.count("breseqy figures:") == 1
+    for slug in ("protein", "intergenic", "junctions", "other"):
+        assert f'href="../breseqy_report/figures_{slug}.html"' in text
+    assert text.index("breseqy figures:") > text.index("</td></tr></table>")
+    assert "caf\xe9" in text
+
+
+def test_gff_same_id_far_apart_stays_separate(tmp_path):
+    """IS copies sharing a locus_tag must not merge into one chromosome-sized gene."""
+    from breseqy.report.reference import load_gff3
+    rows = [
+        ("CDS", 1000, 2000, "+", "ISX"), ("CDS", 500000, 501000, "-", "ISX"),   # two IS copies
+        ("CDS", 3000, 3400, "+", "SPLIT"), ("CDS", 3400, 3900, "+", "SPLIT"),  # one gene in two pieces
+        ("CDS", 9900, 10000, "+", "ORI"), ("CDS", 1, 50, "+", "ORI"),         # spans the origin
+    ]
+    gff = "##gff-version 3\n##sequence-region\tchr\t1\t10000\n" + "".join(
+        f"chr\t.\t{t}\t{s}\t{e}\t.\t{st}\t0\tID={i};Alias={i}\n" for t, s, e, st, i in rows)
+    p = tmp_path / "reference.gff3"
+    p.write_text(gff.replace("10000\n", "1000000\n", 1).replace("\t9900\t10000\t", "\t999900\t1000000\t"))
+    feats = {(f.locus_tag, f.start, f.end) for f in load_gff3(p).features["chr"]}
+    assert ("ISX", 1000, 2000) in feats and ("ISX", 500000, 501000) in feats
+    assert ("SPLIT", 3000, 3900) in feats
+    assert ("ORI", 999900, 50) in feats
+    assert len(feats) == 4
+
+
+def test_run_reference_prefers_original_genbank(tmp_path):
+    import json
+    from breseqy.report.reference import find_run_reference
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "reference.gff3").write_text("##gff-version 3\n")
+    assert find_run_reference(tmp_path) == tmp_path / "data" / "reference.gff3"
+    gbk = tmp_path / "ref.gbk"
+    gbk.write_text("LOCUS       x\n")
+    (tmp_path / "breseqy_run.json").write_text(json.dumps({"config": {"references": [str(gbk)]}}))
+    assert find_run_reference(tmp_path) == gbk
+    gbk.unlink()   # moved or deleted: fall back to breseq's copy
+    assert find_run_reference(tmp_path) == tmp_path / "data" / "reference.gff3"

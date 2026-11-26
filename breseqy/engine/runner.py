@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -15,6 +16,8 @@ from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signa
 from breseqy import __version__
 from breseqy.engine.locate import Engine
 from breseqy.engine.schema import load_schema
+
+CAFFEINATE = "/usr/bin/caffeinate"
 
 # breseq announces each pipeline stage with "+++   NOW PROCESSING <stage>".
 STAGE_PREFIX = "+++   NOW PROCESSING"
@@ -160,6 +163,9 @@ class BreseqRun(QObject):
         self._stages_seen: list[str] = []
         self._started = 0.0
         self._log_fh = None
+        self.keep_awake = False      # stop the Mac sleeping while breseq runs
+        self._caffeinate = None
+        self.proc.started.connect(self._on_started)
 
     # -- control -------------------------------------------------------
     def start(self) -> None:
@@ -192,6 +198,24 @@ class BreseqRun(QObject):
         return self.proc.state() != QProcess.NotRunning
 
     # -- internals -----------------------------------------------------
+    def _on_started(self) -> None:
+        if not self.keep_awake or sys.platform != "darwin" or not Path(CAFFEINATE).exists():
+            return
+        try:
+            # -i: no idle sleep; -s: no system sleep on mains power; -w: stop when breseq's process ends,
+            # so the Mac can sleep again even if breseqy itself crashes
+            self._caffeinate = subprocess.Popen([CAFFEINATE, "-i", "-s", "-w", str(self.proc.processId())],
+                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                                stderr=subprocess.DEVNULL)
+            self._emit("Keeping this Mac awake until breseq finishes.")
+        except OSError as exc:
+            self._emit(f"Couldn't keep the Mac awake ({exc}); turn off sleep in System Settings for long runs.")
+
+    def _stop_caffeinate(self) -> None:
+        if self._caffeinate and self._caffeinate.poll() is None:
+            self._caffeinate.terminate()
+        self._caffeinate = None
+
     def _force_kill(self) -> None:
         if self.proc.state() != QProcess.NotRunning:
             for child in _descendants(self.proc.processId()):
@@ -235,6 +259,7 @@ class BreseqRun(QObject):
         self._finish(code, status)
 
     def _finish(self, code: int, status: str) -> None:
+        self._stop_caffeinate()
         mins = (time.time() - self._started) / 60 if self._started else 0
         self._emit(f"breseq {status} (exit code {code}) after {mins:.1f} min")
         self._write_run_record(self.config.argv(self.engine), status=status, exit_code=code)

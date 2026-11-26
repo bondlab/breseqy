@@ -319,3 +319,38 @@ class InterProClient:
                                         message="InterProScan is still running; rebuild the report later")
         for m in queue:
             anns[m] = ProteinAnnotation(m, "pending", message="not submitted before the time limit")
+
+
+# Geobacter sulfurreducens PCA DnaA (GSU0000): a public protein InterPro has domains for, used to
+# test the connection. Only its MD5 checksum is sent.
+TEST_PROTEIN = (
+    "MEEVWLQAQSNLAKVLTHQTFNTWIEPIKYLGSKKNVLLLEAPNQFVRDRVSESYLPMILESVQSLTDSQTKIELLIAKPKTEKPKQPAA"
+    "SEVTAAEPEACSGPDHSTNLNPKYTFDTFVCGGSNQFAHAAAQSVANSPAGKYNPLFIYGGVGLGKTHLLNAIGNHVLSVNRKARICFYT"
+    "SEKFMNELINCLRYQKMDQFRNKFRKMDILLIDDIQFIAGKERTQEEFFHTFNSLYESHKQIVVTSDKFPKDIPGLEERLRSRFEWGLIA"
+    "DIQAPDTETKVAILRKKADADHISLPDDVALFLASSSTTNVRELEGMLIRLGAVSSLTGKNITLDMAREVLKDIIVDKSKEITVEMIQKF"
+    "VAEHFSLKVADLKSDKRLKALVIPRQIAIFLCRDLTKSSYPEIGERFGGKDHSTIIHSVKKVEKLLSQDFELRNTVDTLRKGLLS"
+)
+
+
+def check_connection(timeout: float = 15, http: Callable = _http) -> tuple[bool, str]:
+    """Look up the test protein at the InterPro Matches API, skipping the cache.
+
+    Returns (ok, message). ok means InterPro answered and returned domains for the test protein.
+    Never raises.
+    """
+    client = InterProClient(cache_dir=CACHE_DIR, http=lambda url, data=None, headers=None:
+                            http(url, data, headers, timeout=timeout))
+    md5 = md5_of(TEST_PROTEIN)
+    try:
+        ann = client.lookup([md5]).get(md5)
+    except urllib.error.HTTPError as exc:
+        return False, f"InterPro answered with an error (HTTP {exc.code}). The service may be down; try later."
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        reason = getattr(exc, "reason", exc)
+        return False, f"Couldn't reach InterPro at EMBL-EBI ({reason}). Check the internet connection."
+    except ValueError:
+        return False, "InterPro sent an answer breseqy couldn't read. The service may be changing; try later."
+    if ann is None or ann.status != "found" or not ann.features:
+        return False, "InterPro answered but returned no domains for the test protein."
+    names = ", ".join(sorted({f.name for f in ann.features})[:2])
+    return True, f"InterPro is reachable (test protein: DnaA, {len(ann.features)} features, e.g. {names})."

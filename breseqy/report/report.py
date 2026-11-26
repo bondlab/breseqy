@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import json
+from html import escape
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -18,6 +19,8 @@ from breseqy.report.draw import CATEGORY_COLORS, SEVERITY_COLORS, event_svg, ove
 from breseqy.report.effects import CATEGORY_LABELS, SEVERITY_ORDER, Event, build_events
 from breseqy.report.gd import parse_gd
 from breseqy.report.proteins import InterProSettings, annotate_events
+from breseqy.report.qc import run_qc
+from breseqy.report.unmapped import analyse as analyse_unmapped, save as save_unmapped_reads, unmatched_files
 from breseqy.report.reference import Reference, find_run_reference, load_reference
 
 TEMPLATES = Path(__file__).resolve().parent / "templates"
@@ -93,6 +96,7 @@ def _relpath(target: Path, start: Path) -> str:
 def build_report(run: str | Path, reference: str | Path | None = None, out_dir: str | Path | None = None,
                  png: bool = True, pdf: bool = True, include_rejected: bool = False,
                  freq_cutoff: float = 0.30, interpro: InterProSettings | None = None,
+                 link_breseq_index: bool = True, save_unmapped: bool = True,
                  progress: Callable[[str, int, int], None] | None = None) -> ReportResult:
     def step(msg, i, n):
         if progress:
@@ -111,8 +115,37 @@ def build_report(run: str | Path, reference: str | Path | None = None, out_dir: 
         raise ReportError(str(exc)) from exc
     notes = ref.match_ids(_expected_lengths(files.summary) or {s: 0 for s in gd.seq_ids()})
     notes = [n for n in notes if "(0 bp)" not in n]
+    qc = run_qc(files.summary)
+    notes = qc.warnings + notes
+    # reads that matched nothing: is DNA missing from the reference (a plasmid, an insertion)?
+    foreign = None
+    um = unmatched_files(files.root)
+    if um:
+        step("Checking reads that didn't match the reference", 0, 4)
+        ref_fa = files.root / "data" / "reference.fasta"
+        foreign = analyse_unmapped(um, ref_fa if ref_fa.exists() else None)
+        verdict = foreign.verdict(qc.main_coverage)
+        if verdict and qc.low_coverage:
+            verdict += (" (Coverage is low, so treat this as a rough estimate.)")
+        if verdict:
+            notes.insert(len(qc.warnings), verdict if save_unmapped else
+                         verdict.split(" The ")[0] + " Turn on “Save reads that don't match the reference” to keep "
+                         "them and the pieced-together sequence.")
+        if save_unmapped:
+            try:
+                save_unmapped_reads(files.root, foreign, qc.main_coverage)
+            except OSError as exc:
+                notes.append(f"Couldn't save the unmatched reads ({exc}).")
     step("Working out effects on genes and proteins", 1, 4)
     muts, other = build_events(gd, ref, include_rejected=include_rejected)
+    hidden: list[Event] = []
+    n_missing = sum(1 for e in other if e.category == "missing")
+    if qc.low_coverage and n_missing:
+        hide = n_missing > MC_DRAW_MAX_LOW_COVERAGE
+        if hide:
+            hidden = [e for e in other if e.category == "missing"]
+            other = [e for e in other if e.category != "missing"]
+        notes.insert(len(qc.warnings), qc.missing_coverage_note(n_missing, hide))
     muts = rank_events(muts)
     interpro = interpro or InterProSettings()
     step("Protein domains" + (" (InterPro)" if interpro.online else ""), 2, 4)
@@ -160,7 +193,7 @@ def build_report(run: str | Path, reference: str | Path | None = None, out_dir: 
         pdf_path = out / "breseqy_figures.pdf"
         svgs_to_pdf(exported_svgs, str(pdf_path), title=f"breseqy figures: {files.root.name}")
 
-    _write_tsv(out / "mutations.tsv", all_events)
+    _write_tsv(out / "mutations.tsv", all_events + hidden)
     seq_ids = [s for s in gd.seq_ids()] or list(ref.lengths)
     sample = gd.name() or files.root.name
     program = (gd.meta.get("PROGRAM") or [""])[0]
@@ -178,12 +211,141 @@ def build_report(run: str | Path, reference: str | Path | None = None, out_dir: 
         severity_colors=SEVERITY_COLORS, severity_order=SEVERITY_ORDER,
         breseq_index=_relpath(breseq_index, out) if breseq_index.exists() else None,
         pdf_name=pdf_path.name if pdf_path else None, png=png,
+        figure_pages=figure_pages(muts, other),
         lengths={s: ref.length(s) for s in seq_ids},
     )
     html_path = out / "report.html"
     html_path.write_text(html, encoding="utf-8")
+
+    pages = figure_pages(muts, other)
+    fig_env = dict(
+        sample=sample, run_dir=str(files.root), version=__version__,
+        created=dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        pages=pages, poly=poly, freq_cutoff=freq_cutoff, png=png,
+        category_colors=CATEGORY_COLORS, severity_colors=SEVERITY_COLORS,
+        breseq_index=_relpath(breseq_index, out) if breseq_index.exists() else None,
+        pdf_name=pdf_path.name if pdf_path else None,
+    )
+    tpl = env.get_template("figures.html.j2")
+    for old in out.glob("figures_*.html"):
+        old.unlink()
+    (out / "mutation_figures.html").unlink(missing_ok=True)   # single page from an earlier breseqy build
+    for page in pages:
+        (out / page.filename).write_text(tpl.render(page=page, **fig_env), encoding="utf-8")
+    if link_breseq_index and breseq_index.exists():
+        try:
+            link_into_breseq_index(breseq_index, out, pages, html_path)
+        except OSError as exc:   # read-only folder etc.: the report itself is still fine
+            notes.append(f"Couldn't add links to breseq's index.html ({exc}).")
     step("Done", 4, 4)
     return ReportResult(out, html_path, pdf_path, len(muts), len(other), notes)
+
+
+# at low coverage, more missing-coverage regions than this are listed in the table, not drawn
+MC_DRAW_MAX_LOW_COVERAGE = 30
+LINK_START, LINK_END = "<!--breseqy-link-->", "<!--/breseqy-link-->"
+
+
+@dataclass
+class FigureSection:
+    title: str
+    events: list[Event]
+    blurb: str = ""
+
+
+@dataclass
+class FigurePage:
+    slug: str            # file is figures_<slug>.html
+    title: str           # short name used in links
+    heading: str
+    blurb: str
+    sections: list[FigureSection]
+
+    @property
+    def filename(self) -> str:
+        return f"figures_{self.slug}.html"
+
+    @property
+    def count(self) -> int:
+        return sum(len(sec.events) for sec in self.sections)
+
+
+def _is_intergenic(e: Event) -> bool:
+    return not any(h.relation in ("coding", "partial", "whole", "inside") for h in e.genes)
+
+
+def figure_pages(muts: list[Event], other: list[Event]) -> list[FigurePage]:
+    """Split the report into four pages so none of them gets too long.
+
+    Mutations go by their ranking tier (see rank_event); evidence breseq never turned into a mutation
+    goes to Junctions (new-junction evidence, including IS-like pairs and junction-inferred deletions)
+    or, for missing-coverage regions, to Other. Empty sections are dropped; pages are always made so
+    the links never break.
+    """
+    tier = lambda e: e.extra.get("tier")
+    sub = lambda e: e.extra.get("rank", (0, 0))[1]
+    protein = [e for e in muts if tier(e) == 1]
+    promoter = [e for e in muts if tier(e) == 2 and _is_intergenic(e)]
+    intergenic = [e for e in muts if tier(e) == 3 and _is_intergenic(e)]
+    claimed = {id(e) for e in protein + promoter + intergenic}
+    rest = [e for e in muts if id(e) not in claimed]
+    junctions = [e for e in other if e.category != "missing"]
+    missing = [e for e in other if e.category == "missing"]
+
+    def secs(*pairs):
+        return [FigureSection(t, ev, b) for t, ev, b in pairs if ev]
+
+    return [
+        FigurePage("protein", "Protein changes", "Mutations that change a protein",
+                   "Ordered with stop codons, frameshifts and lost genes first, then amino-acid changes.",
+                   secs(("Stop, frameshift, or gene lost or interrupted", [e for e in protein if sub(e) == 0], ""),
+                        ("Amino-acid changes", [e for e in protein if sub(e) != 0], ""))),
+        FigurePage("intergenic", "Intergenic", "Mutations between genes",
+                   "Changes upstream of a gene may alter how much of it is made.",
+                   secs(("Likely promoter region", promoter, ""),
+                        ("Other intergenic changes", intergenic, ""))),
+        FigurePage("junctions", "Junctions", "New junctions breseq didn't assign to a mutation",
+                   "Reads that join two distant parts of the genome. breseqy groups pairs that look like an "
+                   "insertion sequence (IS) jumping into a new site, and junctions that look like deletions. "
+                   "Treat these as leads to check, not confirmed mutations.",
+                   secs(*((CATEGORY_LABELS.get(c, c), [e for e in junctions if e.category == c], "")
+                          for c in dict.fromkeys(e.category for e in junctions)))),
+        FigurePage("other", "Other", "Silent changes, possible sequencing errors and other evidence",
+                   "Usually the least likely to matter.",
+                   secs(("Silent codon changes", [e for e in rest if tier(e) == 3 and sub(e) == 0], ""),
+                        ("Other changes", [e for e in rest if tier(e) in (2, 3) and not (tier(e) == 3 and sub(e) == 0)], ""),
+                        ("Possible sequencing errors (repeat or homopolymer runs)", [e for e in rest if tier(e) == 4], ""),
+                        ("Missing coverage breseq didn't assign to a mutation", missing,
+                         "Regions with few or no reads. Often repeats or real deletions breseq couldn't resolve."))),
+    ]
+
+
+def link_into_breseq_index(index: Path, out: Path, pages: list[FigurePage], report_page: Path) -> bool:
+    """Put a row of breseqy links (one per figure page, plus the full report) at the top of
+    breseq's output/index.html, just under its navigation bar.
+
+    The links sit between marker comments, so building the report again replaces them instead of
+    adding a second copy. breseq writes this page as ISO-8859-1, so it is read and written as latin-1
+    to leave every other byte unchanged. Returns False if the page has no recognisable nav bar.
+    """
+    text = index.read_text(encoding="latin-1")
+    while (a := text.find(LINK_START)) >= 0:
+        b = text.find(LINK_END, a)
+        if b < 0:
+            break
+        text = text[:a] + text[b + len(LINK_END):]
+    anchor = text.find("</td></tr></table>", max(0, text.find("command line log</a>")))
+    if "command line log</a>" not in text or anchor < 0:
+        return False
+    anchor += len("</td></tr></table>")
+    start = index.parent
+    links = " | ".join(f'<a href="{_relpath(out / pg.filename, start)}"><b>{escape(pg.title)}</b> ({pg.count})</a>'
+                       for pg in pages)
+    snippet = (f"{LINK_START}\n<div style=\"margin:6px 0;padding:6px 10px;background:#eef3fb;"
+               f"border:1px solid #c9d6ea;border-radius:6px\"><b>breseqy figures:</b> {links} | "
+               f"<a href=\"{_relpath(report_page, start)}\">full breseqy report</a></div>\n{LINK_END}")
+    index.write_text(text[:anchor] + snippet + text[anchor:], encoding="latin-1")
+    return True
 
 
 TIERS = {
@@ -297,11 +459,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="look up protein domains online at EBI InterPro (sends MD5 checksums of affected proteins)")
     ap.add_argument("--email", default="",
                     help="with --interpro: also run InterProScan jobs for unknown proteins (sends their sequences)")
+    ap.add_argument("--no-unmapped", action="store_true",
+                    help="don't copy unmatched reads to RUN/unmapped_reads (they're still checked for missing DNA)")
     ap.add_argument("--min-frequency", type=float, default=30,
                     help="polymorphism mode: initially hide mutations below this %% of reads (default 30)")
     a = ap.parse_args(argv)
     try:
         res = build_report(a.run, a.reference, a.out, png=not a.no_png, pdf=not a.no_pdf,
+                           save_unmapped=not a.no_unmapped,
                            include_rejected=a.include_rejected, freq_cutoff=a.min_frequency / 100,
                            interpro=InterProSettings(online=a.interpro, email=a.email),
                            progress=lambda m, i, n: print(f"  {m}", file=sys.stderr) if i in (0, 1) or m == "Done" else None)
