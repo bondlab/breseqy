@@ -7,6 +7,7 @@ own checkpoints in the output folder, so no work is repeated.
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import uuid
@@ -16,6 +17,13 @@ from pathlib import Path
 from breseqy.engine.runner import RunConfig
 
 QUEUE_FILE = Path.home() / "Library" / "breseqy" / "queue.json"
+
+
+def default_queue_file() -> Path:
+    """The user's queue, or a separate one when BRESEQY_SETTINGS names test preferences, so test
+    scripts never read or change the real queue."""
+    name = os.environ.get("BRESEQY_SETTINGS", "breseqy")
+    return QUEUE_FILE if name == "breseqy" else QUEUE_FILE.with_name(f"queue-{name}.json")
 STATUSES = ("queued", "running", "reporting", "done", "failed", "cancelled")
 
 
@@ -44,8 +52,8 @@ class Job:
 
 
 class JobQueue:
-    def __init__(self, path: Path = QUEUE_FILE):
-        self.path = Path(path)
+    def __init__(self, path: Path | None = None):
+        self.path = Path(path) if path else default_queue_file()
         self.jobs: list[Job] = []
         self.load()
 

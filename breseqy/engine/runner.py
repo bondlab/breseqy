@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections import deque
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from typing import Any
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
 from breseqy import __version__
+from breseqy.engine.errors import Explanation, explain_failure
 from breseqy.engine.locate import Engine
 from breseqy.engine.schema import load_schema
 
@@ -165,6 +167,8 @@ class BreseqRun(QObject):
         self._log_fh = None
         self.keep_awake = False      # stop the Mac sleeping while breseq runs
         self._caffeinate = None
+        self._lines: deque[str] = deque(maxlen=2000)   # this run's log (the file also holds earlier attempts)
+        self.explanation: Explanation | None = None   # why it failed, in plain English
         self.proc.started.connect(self._on_started)
 
     # -- control -------------------------------------------------------
@@ -238,6 +242,7 @@ class BreseqRun(QObject):
             self.stage_changed.emit(stage, idx, max(len(KNOWN_STAGES), idx))
 
     def _emit(self, line: str) -> None:
+        self._lines.append(line)
         if self._log_fh:
             self._log_fh.write(line + "\n")
             self._log_fh.flush()
@@ -255,20 +260,27 @@ class BreseqRun(QObject):
         if self._cancelled:
             status = "cancelled"
         else:
-            status = "ok" if code == 0 else "failed"
+            if _status == QProcess.CrashExit:
+                self._emit("breseq was stopped by macOS (it crashed or was killed).")
+            status = "ok" if code == 0 and _status != QProcess.CrashExit else "failed"
         self._finish(code, status)
 
     def _finish(self, code: int, status: str) -> None:
         self._stop_caffeinate()
         mins = (time.time() - self._started) / 60 if self._started else 0
         self._emit(f"breseq {status} (exit code {code}) after {mins:.1f} min")
-        self._write_run_record(self.config.argv(self.engine), status=status, exit_code=code)
+        if status == "failed":
+            self.explanation = explain_failure(self._lines)
+            for line in self.explanation.log_lines():
+                self._emit(line)
+        self._write_run_record(self.config.argv(self.engine), status=status, exit_code=code,
+                               failure=self.explanation)
         if self._log_fh:
             self._log_fh.close()
             self._log_fh = None
         self.finished.emit(code, status)
 
-    def _write_run_record(self, argv, status, exit_code=None) -> None:
+    def _write_run_record(self, argv, status, exit_code=None, failure: Explanation | None = None) -> None:
         rec = {
             "breseqy_version": __version__,
             "engine": str(self.engine.root),
@@ -277,6 +289,7 @@ class BreseqRun(QObject):
             "argv": argv,
             "status": status,
             "exit_code": exit_code,
+            "failure": {"kind": failure.key, "cause": failure.cause, "what_to_do": failure.fix} if failure else None,
             "updated": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         path = Path(self.config.output_dir) / "breseqy_run.json"

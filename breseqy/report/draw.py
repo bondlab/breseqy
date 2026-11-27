@@ -266,7 +266,7 @@ def draw_locus_panel(svg: Svg, ev: Event, ref: Reference, y: float) -> float:
     elif cat == "conversion":
         svg.rect(xa, y_lo, max(xb - xa, 2), y_hi - y_lo, fill=color, opacity=0.18, stroke=color)
         svg.text((xa + xb) / 2, y_lo - 3, "converted", 11, anchor="middle", weight="bold", fill=color)
-    elif cat == "mobile":
+    elif cat == "mobile" or (cat == "insertion" and ev.type == "JC"):
         _draw_element(svg, ev, x, top + 2, y_lo, y_hi, color)
     elif ev.type == "INS" and ev.extra.get("inserted", 0) > 6:
         xi = x(ev.start + 0.5)

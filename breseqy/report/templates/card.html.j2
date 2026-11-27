@@ -9,10 +9,12 @@
   </div>
   <p class="sentence">{{ e.sentence }}</p>
   {% for n in e.notes %}<p class="note">{{ n }}</p>{% endfor %}
-  <div class="paper">{{ e.extra.svg_inline | safe }}</div>
+  {% if e.extra.svg_inline %}<div class="paper">{{ e.extra.svg_inline | safe }}</div>
+  {% else %}<div class="paper ondemand"><button type="button" class="draw" data-src="figures/{{ e.key }}.svg"
+    data-title="{{ e.title }}">Draw this</button> <span class="muted">Figure not drawn in advance, to keep the report fast.</span></div>{% endif %}
   <div class="actions">
     {% if e.extra.evidence_link %}<a href="{{ e.extra.evidence_link }}">breseq evidence (reads)</a>{% endif %}
-    {% if png %}<a href="figures/{{ e.key }}.png" download>PNG</a>{% endif %}
+    {% if e.extra.png %}<a href="figures/{{ e.key }}.png" download>PNG</a>{% endif %}
     <a href="figures/{{ e.key }}.svg" download>SVG</a>
     <a href="#">back to top</a>
   </div>

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "breseqy"
-version = "0.4.0"
+version = "0.5.0"
 description = "A friendly Mac front end and graphical mutation report for breseq"
 requires-python = ">=3.11"
 license = { text = "GPL-3.0-or-later" }

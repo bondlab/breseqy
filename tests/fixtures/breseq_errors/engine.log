@@ -1,0 +1,4 @@
+---> bowtie2  :: version 2.5.5 [/path/to/engine/bin/bowtie2]
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!> FATAL ERROR <!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+---> ERROR Required executable "R" not found.
+---> ERROR Required executable "R version 2.1.0 or later" not found.

@@ -101,7 +101,7 @@
       <span class="muted">({{ sec.events|length }})</span></h2>
   {% if sec.blurb %}<p class="muted" style="margin:0 0 4px">{{ sec.blurb }}</p>{% endif %}
   {% for e in sec.events %}
-  {% set img = "figures/" ~ e.key ~ (".png" if png else ".svg") %}
+  {% set img = "figures/" ~ e.key ~ (".png" if e.extra.png else ".svg") %}
   <article class="row" id="fig-{{ e.key }}" data-freq="{{ e.frequency }}" style="border-left-color:{{ category_colors[e.category] }}">
     <div class="text">
       <h3>{{ e.title }}</h3>
@@ -118,7 +118,7 @@
       <div class="actions">
         {% if e.extra.evidence_link %}<a href="{{ e.extra.evidence_link }}">breseq evidence (reads)</a>{% endif %}
         <a href="report.html#card-{{ e.key }}">in full report</a>
-        {% if png %}<a href="figures/{{ e.key }}.png" download>PNG</a>{% endif %}
+        {% if e.extra.png %}<a href="figures/{{ e.key }}.png" download>PNG</a>{% endif %}
         <a href="figures/{{ e.key }}.svg" download>SVG</a>
       </div>
     </div>

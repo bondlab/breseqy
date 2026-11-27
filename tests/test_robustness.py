@@ -224,3 +224,40 @@ def test_drive_info_kinds(tmp_path, monkeypatch):
     src.write_bytes(b"@r\nACGT\n+\nIIII\n")
     out = inp.copy_files([str(src)], tmp_path / "copied")
     assert open(out[0], "rb").read() == src.read_bytes()
+
+
+def test_swallowed_qualifiers_split(tmp_path):
+    """Qualifiers pasted inside a valueless qualifier (the GSU prfB and /pseudo genes) are split back out."""
+    from Bio import SeqIO
+    feats = ('     CDS             100..399\n                     /locus_tag="G1"\n'
+             '                     /pseudo\n'                                                  # fine as it is
+             '                     /note="see /product below"\n'                               # not valueless
+             '     CDS             complement(1000..1299)\n                     /locus_tag="G2"\n'
+             '                     /ribosomal_slippage="/transl_table=11 /product=""peptide\n'
+             '                     chain release factor 2"\n'
+             '                     /protein_id="AAR1.1"\n'
+             '     gene            1500..1600\n                     /locus_tag="G3"\n'
+             '                     /pseudo="/standard_name=""gene"\n')
+    p = tmp_path / "sw.gbk"
+    p.write_text(_gbk(GOOD_LOCUS, feats))
+    c = check_genbank(p, genetic_code=4)
+    assert sorted(x.kind for x in c.problems) == ["genetic_code", "swallowed"]
+    assert "2 features have qualifiers stuck" in c.problems[0].message
+    assert "1 CDS doesn’t name" in c.problems[1].message          # G1 only: G2's own /transl_table counts
+    text = c.write_fixed().read_text()
+    assert ('                     /ribosomal_slippage\n                     /transl_table=11\n'
+            '                     /product="peptide chain release factor 2"\n'
+            '                     /protein_id="AAR1.1"\n') in text
+    assert '                     /pseudo\n                     /standard_name="gene"\n' in text
+    assert text.count("/transl_table=") == 2 and text.count("/transl_table=4") == 1
+    q = {f.qualifiers["locus_tag"][0] + f.type: f.qualifiers for f in SeqIO.read(c.fixed_path(), "genbank").features}
+    assert q["G1CDS"]["transl_table"] == ["4"] and q["G1CDS"]["note"] == ["see /product below"]
+    assert q["G2CDS"]["product"] == ["peptide chain release factor 2"] and q["G2CDS"]["transl_table"] == ["11"]
+    assert q["G2CDS"]["ribosomal_slippage"] == [""] and q["G3gene"]["pseudo"] == [""]
+    assert q["G3gene"]["standard_name"] == ["gene"]
+    assert check_genbank(c.fixed_path(), genetic_code=4).ok
+    # reports made from the unfixed original read them too
+    from breseqy.report.reference import load_genbank
+    g = {f.locus_tag: f for f in load_genbank(p, default_table=4).features["chr1"]}
+    assert g["G2"].product == "peptide chain release factor 2" and g["G2"].transl_table == 11
+    assert g["G3"].pseudo and g["G1"].transl_table == 4

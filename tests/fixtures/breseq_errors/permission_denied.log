@@ -1,0 +1,27 @@
+================================================================================
+breseq 0.40.1     http://barricklab.org/breseq
+
+Active Developers: Barrick JE
+Issues/Bugs: https://github.com/barricklab/breseq/issues
+
+License GPLv2+ (GPL-2.0-or-later) https://gnu.org/licenses/gpl.html
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Copyright (c) 2008-2010 Michigan State University
+Copyright (c) 2011-2025 The University of Texas at Austin
+
+If you use breseq in your research, please cite:
+
+  Deatherage, D.E., Barrick, J.E. (2014) Identification of mutations
+  in laboratory-evolved microbes from next-generation sequencing
+  data using breseq. Methods Mol. Biol. 1151: 165–188.
+
+If you use structural variation (junction) predictions, please cite:
+
+  Barrick, J.E., Colburn, G., Deatherage D.E., Traverse, C.C.,
+  Strand, M.D., Borges, J.J., Knoester, D.B., Reba, A., Meyer, A.G. 
+  (2014) Identifying structural variation in haploid microbial genomes 
+  from short-read resequencing data using breseq. BMC Genomics 15:1039.
+================================================================================
+Could not create path: '/path/to/run/readonly/run/output'

@@ -1,0 +1,44 @@
+================================================================================
+breseq 0.40.1     http://barricklab.org/breseq
+
+Active Developers: Barrick JE
+Issues/Bugs: https://github.com/barricklab/breseq/issues
+
+License GPLv2+ (GPL-2.0-or-later) https://gnu.org/licenses/gpl.html
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Copyright (c) 2008-2010 Michigan State University
+Copyright (c) 2011-2025 The University of Texas at Austin
+
+If you use breseq in your research, please cite:
+
+  Deatherage, D.E., Barrick, J.E. (2014) Identification of mutations
+  in laboratory-evolved microbes from next-generation sequencing
+  data using breseq. Methods Mol. Biol. 1151: 165–188.
+
+If you use structural variation (junction) predictions, please cite:
+
+  Barrick, J.E., Colburn, G., Deatherage D.E., Traverse, C.C.,
+  Strand, M.D., Borges, J.J., Knoester, D.B., Reba, A., Meyer, A.G. 
+  (2014) Identifying structural variation in haploid microbial genomes 
+  from short-read resequencing data using breseq. BMC Genomics 15:1039.
+================================================================================
+---> bowtie2  :: version 2.5.5 [/path/to/home/Projects/GitHub/breseqy/.engine/bin/bowtie2]
+---> R        :: version 4.5.3 [/path/to/home/Projects/GitHub/breseqy/.engine/bin/R]
++++   NOW PROCESSING Read and reference sequence file input
+  READ FILE::badqual
+    Converting/filtering FASTQ file...
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!> FATAL ERROR <!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+FASTQ QUALITY line length does not match SEQUENCE length.
+File: /path/to/run/in/badqual.fastq Line: 4
+Sequence:     TTCGGACAGTGCCGAGGACCTCAGCCAGGCCCTTGAACTGGCACGGGACTGGAATTACAAGAACGCTACCATTTTCCCGGGCGGGATCGGTGCCTGGCAGAAGGCCGGCAAGCACCTGAAGACCGGTGCCGCGGCCGCAACTGTCACATA
+Quality Line: IIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIIII
+FILE: fastq.cpp   LINE: 724
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!> STACK TRACE <!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+0x0000000102ac8374 _ZN6breseq10cFastqFile13read_sequenceERNS_14cFastqSequenceERNS_
+0x0000000102ac72f0 _ZN6breseq22cFastqQualityConverter25predict_fastq_file_formatER
+0x0000000102ac4e30 _ZN6breseq15normalize_fastqERKNSt3__112basic_stringIcNS0_11char
+0x0000000102a35f88 _Z21breseq_default_actioniPPc
+0x0000000102a4773c main
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!

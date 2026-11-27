@@ -16,9 +16,9 @@ EMPTY_TOKEN = '""'  # typed by the user to pass an explicit empty string
 @dataclass
 class Option:
     key: str
-    flag: str
     type: str
     label: str
+    flag: str = ""          # empty: a breseqy setting that isn't passed to breseq
     help: str = ""
     default: Any = None
     mode_defaults: dict | None = None
@@ -28,6 +28,7 @@ class Option:
     basic: bool = False
     empty_ok: bool = False
     filter: str = "All files (*)"
+    allowed: list = field(default_factory=list)   # int options: the only valid values
     group: str = ""
 
     def default_text(self, polymorphism: bool = False) -> str:
@@ -55,6 +56,8 @@ class Option:
                 return f"“{self.label}” must be at least {self.min:g}."
             if self.max is not None and num > self.max:
                 return f"“{self.label}” must be at most {self.max:g}."
+            if self.allowed and num not in self.allowed:
+                return f"“{self.label}” must be one of {', '.join(str(a) for a in self.allowed)} (got {num:g})."
             return None
         if self.type == "choice":
             return None if value in self.choices else f"“{self.label}” must be one of {', '.join(self.choices)}."
@@ -70,7 +73,7 @@ class Option:
         return None
 
     def to_args(self, value: Any) -> list[str]:
-        if is_unset(value):
+        if is_unset(value) or not self.flag:
             return []
         if self.type == "bool":
             return [self.flag] if value else []
@@ -179,10 +182,11 @@ def load_schema(path: str | None = None) -> Schema:
             opt = Option(group=g["id"], **o)
             if opt.type not in TYPES:
                 raise ValueError(f"schema: {opt.key} has unknown type {opt.type}")
-            if opt.key in seen_keys or opt.flag in seen_flags:
+            if opt.key in seen_keys or (opt.flag and opt.flag in seen_flags):
                 raise ValueError(f"schema: duplicate {opt.key} / {opt.flag}")
             seen_keys.add(opt.key)
-            seen_flags.add(opt.flag)
+            if opt.flag:
+                seen_flags.add(opt.flag)
             opts.append(opt)
         groups.append(Group(g["id"], g["title"], g.get("note", ""), opts))
     return Schema(raw["schema_version"], str(raw["breseq_version"]), groups)

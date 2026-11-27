@@ -23,7 +23,7 @@ def test_every_schema_flag_exists_in_bundled_breseq_help():
     help_text = subprocess.run([str(eng.tool("breseq")), "-h"], capture_output=True,
                                text=True, env=eng.environment()).stdout
     flags = set(re.findall(r"(?<![\w-])(-{1,2}[A-Za-z][\w-]*)", help_text))
-    missing = [o.flag for o in load_schema().options() if o.flag not in flags]
+    missing = [o.flag for o in load_schema().options() if o.flag and o.flag not in flags]
     assert missing == []
 
 

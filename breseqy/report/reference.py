@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -13,24 +14,66 @@ FEATURE_TYPES = {"CDS", "fCDS", "rRNA", "tRNA", "ncRNA", "tmRNA", "misc_RNA",
 PROTEIN_NOTE_TYPES = {"misc_feature", "misc_binding", "sig_peptide", "mat_peptide", "transit_peptide",
                       "Region", "Site", "region", "binding_site", "transmembrane"}
 COMP = str.maketrans("ACGTNacgtnRYKMSWBDHVrykmswbdhv", "TGCANtgcanYRMKSWVHDByrmkswvhdb")
-_AA = "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG"
-CODON = {a + b + c: _AA[i] for i, (a, b, c) in
-         enumerate((a, b, c) for a in "TCAG" for b in "TCAG" for c in "TCAG")}
+DEFAULT_TABLE = 11      # NCBI genetic code for bacteria, archaea and plastids
 
 
 def revcomp(s: str) -> str:
     return s.translate(COMP)[::-1]
 
 
-def translate(dna: str, to_stop: bool = False) -> str:
+@lru_cache(maxsize=None)
+def _ncbi_table(table: int):
+    from Bio.Data import CodonTable
+    known = CodonTable.unambiguous_dna_by_id
+    return known.get(table) or known[DEFAULT_TABLE]
+
+
+@lru_cache(maxsize=None)
+def codon_table(table: int = DEFAULT_TABLE) -> dict[str, str]:
+    """Codon -> one-letter amino acid ('*' = stop) for an NCBI genetic code number.
+
+    An unknown number falls back to table 11 instead of failing the whole report.
+    In the few codes where a stop codon can also be read as an amino acid (27, 28,
+    31) the amino acid wins, as it does inside a gene."""
+    t = _ncbi_table(table)
+    out = {c: "*" for c in t.stop_codons}
+    out.update(t.forward_table)
+    return out
+
+
+def code_name(table: int) -> str | None:
+    """NCBI's name for a genetic code ('Mold Mitochondrial; ...; Mycoplasma; Spiroplasma'), None if unknown."""
+    from Bio.Data import CodonTable
+    t = CodonTable.unambiguous_dna_by_id.get(table)
+    if t is None:
+        return None
+    return "; ".join(n for n in t.names if n and not n.startswith("SGC"))
+
+
+def stop_codons(table: int = DEFAULT_TABLE) -> frozenset[str]:
+    return frozenset(c for c, aa in codon_table(table).items() if aa == "*")
+
+
+def translate(dna: str, to_stop: bool = False, table: int = DEFAULT_TABLE) -> str:
+    """Translate codon by codon with genetic code `table` (no start-codon handling:
+    callers that translate a whole gene turn its first residue into M)."""
+    code = codon_table(table)
     out = []
     for i in range(0, len(dna) - 2, 3):
-        aa = CODON.get(dna[i:i + 3].upper(), "X")
+        aa = code.get(dna[i:i + 3].upper(), "X")
         if to_stop and aa == "*":
             out.append("*")
             break
         out.append(aa)
     return "".join(out)
+
+
+def table_number(value, default: int = DEFAULT_TABLE) -> int:
+    """/transl_table value -> code number; missing or unreadable values mean `default`."""
+    try:
+        return int(str(value).strip()) or default
+    except (TypeError, ValueError):
+        return default
 
 
 @dataclass
@@ -97,6 +140,8 @@ class Reference:
     aliases: dict[str, str] = field(default_factory=dict)  # alt ids -> seq_id
     # protein-level annotations from the reference file: (seq_id, locus_tag) -> [(start, end, note, type)]
     protein_notes: dict[tuple[str, str], list[tuple[int, int, str, str]]] = field(default_factory=dict)
+    # genetic code for genes without /transl_table (Advanced › Reference › genetic code; usually 11)
+    default_table: int = DEFAULT_TABLE
 
     def resolve(self, seq_id: str) -> str:
         return seq_id if seq_id in self.lengths else self.aliases.get(seq_id, seq_id)
@@ -149,9 +194,14 @@ class Reference:
             return f.translation
         if not self.sequences:
             return ""
-        p = translate(self.cds_sequence(f))
+        p = translate(self.cds_sequence(f), table=f.transl_table)
         p = p[:-1] if p.endswith("*") else p
         return ("M" + p[1:]) if p else p  # alternative starts (GTG/TTG) encode Met
+
+    def genetic_code(self, seq_id: str) -> int:
+        """Genetic code for DNA on seq_id that has no gene of its own to take a code
+        from, e.g. ORFs predicted in inserted sequence breseq found at a junction."""
+        return self.default_table
 
     def match_ids(self, expected: dict[str, int]) -> list[str]:
         """Alias breseq's sequence ids to ours, by exact length when names differ.
@@ -197,8 +247,8 @@ def _gff_attrs(s: str) -> dict[str, str]:
     return out
 
 
-def load_gff3(path: str | Path) -> Reference:
-    ref = Reference(source=str(path))
+def load_gff3(path: str | Path, default_table: int = DEFAULT_TABLE) -> Reference:
+    ref = Reference(source=str(path), default_table=default_table)
     pieces: dict[tuple[str, str, str], list[tuple]] = {}
     order: list[tuple[str, str, str]] = []
     seq_chunks: dict[str, list[str]] = {}
@@ -277,16 +327,30 @@ def _add_gff_feature(ref: Reference, sid: str, ftype: str, start: int, end: int,
         name=name if name and name != locus else "",
         product=a.get("Note", "") or a.get("product", ""),
         pseudo=ftype == "fCDS" or a.get("pseudo") in ("true", "1"),
-        transl_table=int(a.get("transl_table", 11) or 11),
+        transl_table=table_number(a.get("transl_table"), ref.default_table),
     ))
 
 
 # --------------------------------------------------------------- GenBank
-def load_genbank(path: str | Path) -> Reference:
+def _recover_swallowed(q: dict, valueless: set[str], split) -> None:
+    """Put back qualifiers an editor pasted inside a valueless one, e.g. prfB's
+    /ribosomal_slippage="/transl_table=11 /product=""peptide chain release factor 2", so a
+    report made from the original file still shows the product and genetic code."""
+    for key in valueless & q.keys():
+        inner = split(q[key][0]) if q[key] and q[key][0] else None
+        if inner:
+            q[key] = [""]
+            for name, value in inner:
+                q.setdefault(name, [value[1:-1] if value.startswith('"') else value])
+
+
+def load_genbank(path: str | Path, default_table: int = DEFAULT_TABLE) -> Reference:
     from Bio import SeqIO
     from Bio.SeqFeature import CompoundLocation
 
-    ref = Reference(source=str(path))
+    from breseqy.engine.genbank_check import VALUELESS_QUALS, split_swallowed
+
+    ref = Reference(source=str(path), default_table=default_table)
     for rec in SeqIO.parse(str(path), "genbank"):
         sid = rec.name  # LOCUS name: breseq's first choice
         seq = str(rec.seq).upper()
@@ -297,6 +361,7 @@ def load_genbank(path: str | Path) -> Reference:
                 ref.aliases[alt] = sid
         feats = ref.features.setdefault(sid, [])
         for f in rec.features:
+            _recover_swallowed(f.qualifiers, VALUELESS_QUALS, split_swallowed)
             if f.type in PROTEIN_NOTE_TYPES:
                 q = f.qualifiers
                 note = (q.get("note") or q.get("bound_moiety") or q.get("product") or q.get("standard_name")
@@ -325,20 +390,21 @@ def load_genbank(path: str | Path) -> Reference:
                         (q.get("mobile_element_type", [""])[0] or q.get("rpt_family", [""])[0]),
                 pseudo="pseudo" in q or "pseudogene" in q,
                 translation=q.get("translation", [""])[0],
-                transl_table=int(q.get("transl_table", ["11"])[0]),
+                transl_table=table_number(q.get("transl_table", [""])[0], default_table),
             ))
     ref._finish()
     return ref
 
 
-def load_reference(path: str | Path) -> Reference:
+def load_reference(path: str | Path, default_table: int = DEFAULT_TABLE) -> Reference:
+    """default_table: genetic code for genes that have no /transl_table of their own."""
     p = Path(path)
     with open(p, encoding="utf-8", errors="replace") as fh:
         head = fh.read(200)
     if head.startswith("##gff-version"):
-        return load_gff3(p)
+        return load_gff3(p, default_table)
     if head.startswith("LOCUS"):
-        return load_genbank(p)
+        return load_genbank(p, default_table)
     raise ValueError(f"{p.name}: expected breseq's reference.gff3 or a GenBank file")
 
 
@@ -359,6 +425,17 @@ def find_run_reference(run_dir: Path) -> Path | None:
         if cand.exists():
             return cand
     return None
+
+
+def run_genetic_code(run_dir: Path) -> int | None:
+    """Genetic code a breseqy run was started with (11 unless changed in Advanced › Reference);
+    None when the folder has no readable breseqy_run.json (breseq was run some other way)."""
+    try:
+        import json
+        opts = json.loads((Path(run_dir) / "breseqy_run.json").read_text())["config"].get("options") or {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return table_number(opts.get("genetic_code"))
 
 
 def neighbors(ref: Reference, seq_id: str, pos: int, n: int = 1) -> list[Feature]:

@@ -151,9 +151,13 @@ def reference_kmers(fasta: Path):
                 cur.append(line.strip().upper())
     if cur:
         seqs.append("".join(cur))
-    # circular sequences: add the first K-1 bases to the end so k-mers across the origin count too
-    seqs = [x + x[:K - 1] for x in seqs]
-    return _kmer_counts(seqs)[0]
+    return sequence_kmers(seqs)
+
+
+def sequence_kmers(seqs: list[str]):
+    """Distinct canonical 31-mers of reference sequences. Circular replicons: the first K-1 bases are
+    added to the end so k-mers across the origin count too."""
+    return _kmer_counts([x + x[:K - 1] for x in seqs])[0]
 
 
 def _decode(kmers) -> list[str]:

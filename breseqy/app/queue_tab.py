@@ -162,6 +162,7 @@ class QueueRunner(QObject):
         self._threads = []
         self.keep_awake_fn = lambda: False
         self.save_unmapped_fn = lambda: True
+        self.report_done_fn = lambda res: None
 
     def start(self) -> None:
         self.active = True
@@ -211,7 +212,8 @@ class QueueRunner(QObject):
         if status != "ok":
             self.queue.update(job, status="failed" if status == "failed" else "cancelled", exit_code=code,
                               finished=time.strftime("%Y-%m-%d %H:%M"),
-                              message="breseq stopped with an error; see the log" if status == "failed" else "")
+                              message=(self.run.explanation.short if self.run and self.run.explanation
+                                       else "breseq stopped; see the log") if status == "failed" else "")
             if status == "cancelled":
                 self.active = False
             self._finish_job()
@@ -225,6 +227,7 @@ class QueueRunner(QObject):
 
         def done(res):
             self.queue.update(job, status="done", report_html=str(res.html), finished=time.strftime("%Y-%m-%d %H:%M"))
+            self.report_done_fn(res)
             self._finish_job()
 
         def failed(msg):
@@ -281,6 +284,7 @@ class QueueTab(QWidget):
         self.runner.compared.connect(self._compared)
         self.runner.keep_awake_fn = lambda: main.keep_awake.isChecked()
         self.runner.save_unmapped_fn = lambda: main.save_unmapped.isChecked()
+        self.runner.report_done_fn = lambda res: main.prefs.setValue("last_report_run", str(Path(res.out_dir).parent))
 
         self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(["Sample", "Status", "Batch", "Finished", "Results folder"])
@@ -420,9 +424,73 @@ class QueueTab(QWidget):
                                     "Failed instead of being run:\n\n" + "\n\n".join(skipped[:5]) +
                                     "\n\nThe other samples will run. Replace the files and use Run again.")
             if any(j.status == "queued" for j in self.queue.jobs):
-                self.main.check_domains(self._start_now)
+                self.check_references([j for j in waiting if j.status == "queued"],
+                                      lambda: self.main.check_domains(self._start_now))
 
         self.main.verify_read_files(reads, reads_checked)
+
+    def check_references(self, jobs: list[Job], then) -> None:
+        """For each sample, sample its reads against its reference (about a second each). Samples whose reads
+        barely match are listed once: skip them (marked Failed), run them anyway, or cancel the start."""
+        from breseqy.engine.refmatch import WARN_BELOW, check_samples, mapping_references
+        main = self.main
+        main.stage.setText("Checking that reads match the reference…")
+        samples = [(j.id, j.run_config.reads, mapping_references(j.run_config)) for j in jobs]
+
+        def prog(msg, i, n):
+            main.progress.setRange(0, n)
+            main.progress.setValue(i)
+            main.stage.setText(msg + "…")
+
+        def done(results):
+            main.progress.setRange(0, 1)
+            main.progress.setValue(0)
+            main.stage.setText("Ready.")
+            low = []
+            for j in jobs:
+                m = results.get(j.id)
+                if m is None:
+                    continue
+                main._append(f"{j.name}: {m.summary()}")
+                if m.suspicious:
+                    low.append((j, m))
+            if not low:
+                then()
+                return
+            listing = "\n".join(f"• {j.name}: {m.fraction:.0%}" for j, m in low[:10]) + (
+                f"\n• …and {len(low) - 10} more" if len(low) > 10 else "")
+            box = QMessageBox(QMessageBox.Warning, "Is this the right reference?",
+                              f"In {len(low)} sample{'s' if len(low) != 1 else ''}, less than {WARN_BELOW:.0%} of the "
+                              f"DNA in the reads occurs in the reference (the right strain usually gives 95% or "
+                              f"more):\n\n{listing}", parent=self)
+            box.setInformativeText("These reads may not be from this strain or species, the reference may be missing "
+                                   "part of the genome (such as a plasmid), or the sample may be contaminated. "
+                                   "Skip these samples and run the rest?")
+            skip = box.addButton("Skip These Samples", QMessageBox.AcceptRole)
+            run = box.addButton("Run Them Anyway", QMessageBox.ActionRole)
+            box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(skip)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked is skip:
+                for j, m in low:
+                    self.queue.update(j, status="failed", finished=time.strftime("%Y-%m-%d %H:%M"),
+                                      message=f"reads don't match the reference ({m.fraction:.0%}); not run")
+                    main._append(f"Not run: {j.name} (only {m.fraction:.0%} of its reads' DNA is in the reference).")
+                self.refresh()
+                if any(j.status == "queued" for j in self.queue.jobs):
+                    then()
+            elif clicked is run:
+                main._append("Running anyway: " + ", ".join(j.name for j, _ in low))
+                then()
+            else:
+                main._append("Queue not started.")
+
+        def failed(tb):
+            main._append("Reference check crashed (continuing): " + tb.strip().splitlines()[-1])
+            then()
+
+        self._refcheck_thread = run_in_thread(self, lambda p: check_samples(samples, p), done, failed, prog)
 
     def _start_now(self) -> None:
         self.runner.start()

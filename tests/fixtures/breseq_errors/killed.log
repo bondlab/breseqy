@@ -1,0 +1,17 @@
+[system] bowtie2 -t --no-unal -p 4 -L 31 ... -S "/path/to/run/02_reference_alignment/s.stage1.sam" --un ...
+Time loading reference: 00:00:00
+Time loading forward index: 00:00:00
+1000000 reads; of these:
+  1000000 (100.00%) were unpaired; of these:
+    30000 (3.00%) aligned 0 times
+    900000 (90.00%) aligned exactly 1 time
+    70000 (7.00%) aligned >1 times
+97.00% overall alignment rate
+[system] bowtie2 -t --no-unal -p 4 -L 20 ... -S "/path/to/run/02_reference_alignment/s.stage2.matched.sam"
+30000 reads; of these:
+  30000 (100.00%) were unpaired; of these:
+    29500 (98.33%) aligned 0 times
+    400 (1.33%) aligned exactly 1 time
+1.67% overall alignment rate
++++   NOW PROCESSING Preprocessing alignments for candidate junction identification
+breseq was stopped by macOS (it crashed or was killed).

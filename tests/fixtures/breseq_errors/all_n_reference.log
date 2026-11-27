@@ -1,0 +1,59 @@
+================================================================================
+breseq 0.40.1     http://barricklab.org/breseq
+
+Active Developers: Barrick JE
+Issues/Bugs: https://github.com/barricklab/breseq/issues
+
+License GPLv2+ (GPL-2.0-or-later) https://gnu.org/licenses/gpl.html
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Copyright (c) 2008-2010 Michigan State University
+Copyright (c) 2011-2025 The University of Texas at Austin
+
+If you use breseq in your research, please cite:
+
+  Deatherage, D.E., Barrick, J.E. (2014) Identification of mutations
+  in laboratory-evolved microbes from next-generation sequencing
+  data using breseq. Methods Mol. Biol. 1151: 165–188.
+
+If you use structural variation (junction) predictions, please cite:
+
+  Barrick, J.E., Colburn, G., Deatherage D.E., Traverse, C.C.,
+  Strand, M.D., Borges, J.J., Knoester, D.B., Reba, A., Meyer, A.G. 
+  (2014) Identifying structural variation in haploid microbial genomes 
+  from short-read resequencing data using breseq. BMC Genomics 15:1039.
+================================================================================
+---> bowtie2  :: version 2.5.5 [/path/to/home/Projects/GitHub/breseqy/.engine/bin/bowtie2]
+---> R        :: version 4.5.3 [/path/to/home/Projects/GitHub/breseqy/.engine/bin/R]
++++   NOW PROCESSING Read and reference sequence file input
+  READ FILE::good
+    Converting/filtering FASTQ file...
+    Original base quality format: ILLUMINA_1.3+ New format: SANGER
+    Original reads: 4000 bases: 600000
+    Filtered reads: none
+    Analyzed reads: 4000 bases: 600000
+  ::TOTAL::
+    Original reads: 4000 bases: 600000
+    Analyzed reads: 4000 bases: 600000
+[samtools] faidx /path/to/run/runs/all_n_reference/data/reference.fasta
+  REFERENCE: nnn
+  LENGTH: 5000
++++   NOW PROCESSING Read alignment to reference genome
+[system] bowtie2-build -q "/path/to/run/runs/all_n_reference/data/reference.fasta" "/path/to/run/runs/all_n_reference/02_reference_alignment/reference"
+Warning: Encountered reference sequence with only gaps
+Error: No unambiguous stretches of characters in the input.  Aborting...
+Error: Encountered internal Bowtie 2 exception (#1)
+Command: /path/to/home/Projects/GitHub/breseqy/.engine/bin/bowtie2-build-s --wrapper basic-0 -q /path/to/run/runs/all_n_reference/data/reference.fasta /path/to/run/runs/all_n_reference/02_reference_alignment/reference 
+Deleting "/path/to/run/runs/all_n_reference/02_reference_alignment/reference.3.bt2" file written during aborted indexing attempt.
+Deleting "/path/to/run/runs/all_n_reference/02_reference_alignment/reference.4.bt2" file written during aborted indexing attempt.
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!> FATAL ERROR <!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+Error running command:
+[system] bowtie2-build -q "/path/to/run/runs/all_n_reference/data/reference.fasta" "/path/to/run/runs/all_n_reference/02_reference_alignment/reference"
+Result code: 256
+FILE: ./libbreseq/common.h   LINE: 1411
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!> STACK TRACE <!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+0x000000010287c2d4 _ZN6breseq6SYSTEMENSt3__112basic_stringIcNS0_11char_traitsIcEEN
+0x000000010286f020 _Z21breseq_default_actioniPPc
+0x000000010287f73c main
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!

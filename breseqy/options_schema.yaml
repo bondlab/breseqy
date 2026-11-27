@@ -5,7 +5,7 @@
 #
 # Fields per option:
 #   key      stable identifier used in saved settings
-#   flag     the breseq flag
+#   flag     the breseq flag (left out for breseqy's own settings, which aren't passed to breseq)
 #   type     bool | int | float | text | choice | file | files
 #   label    plain-English label
 #   help     tooltip / explanation
@@ -13,6 +13,7 @@
 #   mode_defaults: {consensus: x, polymorphism: y}  default depends on -p
 #   choices  for type: choice
 #   min/max  numeric bounds
+#   allowed  int options: the only valid values
 #   basic    true = shown on the main form; otherwise under Advanced
 #   empty_ok text options where an explicitly empty value is meaningful
 schema_version: 1
@@ -156,6 +157,19 @@ groups:
         help: >-
           A GenomeDiff file of JC and/or RA evidence items. breseq will report how
           well the reads support them, even if they don't pass the normal filters.
+      - key: genetic_code
+        type: int
+        default: 11
+        allowed: [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33]
+        label: Always use genetic code
+        help: >-
+          NCBI genetic code for genes that don't name their own (/transl_table) in
+          the GenBank file. 11 is the code for bacteria, archaea and plastids; use
+          4 for Mycoplasma and Spiroplasma (TGA = Trp) or 25 for SR1 and
+          Gracilibacteria (TGA = Gly). Genes with their own /transl_table keep it.
+          When this isn't 11, breseqy adds /transl_table to those genes in a
+          NAME_breseqy copy of the reference so breseq uses the same code (the
+          original file isn't changed).
 
   - id: alignment
     title: Alignment

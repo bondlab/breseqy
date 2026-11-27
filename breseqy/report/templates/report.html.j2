@@ -71,6 +71,11 @@
                        border: 1px solid var(--line); background: var(--panel); color: var(--ink); }
   footer { color: var(--muted); font-size: 12.5px; margin-top: 40px; }
   @media (max-width: 640px) { header.top { padding: 16px; } th:nth-child(5), td:nth-child(5) { display: none; } }
+  .ondemand { padding: 14px; color: #555; }
+  .ondemand button.draw { font: inherit; padding: 4px 14px; border-radius: 6px; border: 1px solid #b9c2cf;
+                          background: #f4f6f9; color: #1d1f23; cursor: pointer; }
+  .ondemand img { width: 100%; height: auto; }
+  a.drawlink { font-size: 12px; margin-left: 6px; }
   @media print { .chips, input[type=search], .tablewrap { display: none; } .card { break-inside: avoid; } }
 </style>
 </head>
@@ -155,7 +160,7 @@
       <td class="num"><a href="#card-{{ e.key }}">{{ e.seq_id }}:{{ e.start|commas }}</a></td>
       <td>{{ e.category_label }}</td>
       <td>{{ e.change }}</td>
-      <td>{{ e.title }}</td>
+      <td>{{ e.title }}{% if not e.extra.svg_inline %} <a class="drawlink" href="#card-{{ e.key }}">draw this</a>{% endif %}</td>
       <td>{{ e.gene_names() }}</td>
       <td><span class="sev" style="background:{{ severity_colors[e.severity] }}"></span>{{ e.severity }}</td>
       <td class="num">{{ "%.0f%%"|format(e.frequency * 100) }}</td>
@@ -182,8 +187,9 @@
   <h2>Other evidence breseq couldn't assign to a mutation</h2>
   <p style="color:var(--muted);margin-top:-4px">These are new junctions and missing-coverage regions that breseq
   found but did not turn into a mutation call. breseqy groups pairs of junctions that look like an insertion
-  sequence (IS) jumping into a new site, and junctions that look like deletions. Treat these as leads to
-  check, not confirmed mutations.</p>
+  sequence (IS) jumping into a new site, an inversion, or DNA from a plasmid or contig being inserted, and
+  single junctions that look like deletions or tandem duplications. Treat these as leads to check, not
+  confirmed mutations.</p>
   {% if overview_other %}<div class="paper">{{ overview_other | safe }}</div>{% endif %}
   {% for e in other %}{% include "card.html.j2" %}{% endfor %}
 </section>
@@ -197,6 +203,22 @@
 </footer>
 </main>
 <script>
+(function () {
+  // figures not drawn in advance: load the SVG file when asked
+  function draw(card) {
+    const b = card && card.querySelector('button.draw');
+    if (!b) return;
+    const img = new Image(); img.src = b.dataset.src; img.alt = 'Figure: ' + b.dataset.title;
+    const box = b.parentElement;
+    box.replaceChildren(img); box.classList.remove('ondemand');
+  }
+  document.addEventListener('click', ev => {
+    const b = ev.target.closest('button.draw');
+    if (b) draw(b.closest('.card'));
+    const a = ev.target.closest('a.drawlink');
+    if (a) draw(document.getElementById(a.getAttribute('href').slice(1)));
+  });
+})();
 (function () {
   const rows = Array.from(document.querySelectorAll('#tbl tbody tr'));
   const cardOf = r => document.getElementById(r.querySelector('a').getAttribute('href').slice(1));

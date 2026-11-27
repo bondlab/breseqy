@@ -34,3 +34,11 @@ def test_queue_persists_and_resumes_interrupted(tmp_path):
     q2.update(s1, status="running")
     q2.remove(s1.id)                          # running jobs can't be removed
     assert q2.get(s1.id) is not None
+
+
+def test_test_settings_get_their_own_queue(monkeypatch):
+    from breseqy.engine.queue import QUEUE_FILE, default_queue_file
+    monkeypatch.delenv("BRESEQY_SETTINGS", raising=False)
+    assert default_queue_file() == QUEUE_FILE
+    monkeypatch.setenv("BRESEQY_SETTINGS", "breseqy-test")
+    assert default_queue_file().name == "queue-breseqy-test.json"

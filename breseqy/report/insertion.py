@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from breseqy.report.reference import Feature, Reference, revcomp, translate
+from breseqy.report.reference import DEFAULT_TABLE, Feature, Reference, revcomp, stop_codons, translate
 
 FLANK = 3000            # bp of target shown/analysed on each side
 READ_REACH = 1500       # max distance from insert end to a gene start for read-through
@@ -177,8 +177,10 @@ def sd_score(win: str) -> tuple[float, int | None, str]:
     return best
 
 
-def _orfs(seq: str, min_aa: int = MIN_ORF_AA) -> list[tuple[int, int, int]]:
-    """(a, b, strand) ORFs >= min_aa codons on both strands, construct-local coords."""
+def _orfs(seq: str, min_aa: int = MIN_ORF_AA, table: int = DEFAULT_TABLE) -> list[tuple[int, int, int]]:
+    """(a, b, strand) ORFs >= min_aa codons on both strands, construct-local coords,
+    ended by the stop codons of genetic code `table`."""
+    stops = stop_codons(table)
     out = []
     n = len(seq)
     for strand, s in ((1, seq), (-1, revcomp(seq))):
@@ -188,7 +190,7 @@ def _orfs(seq: str, min_aa: int = MIN_ORF_AA) -> list[tuple[int, int, int]]:
                 c = s[i:i + 3]
                 if start is None and c == "ATG":
                     start = i
-                elif start is not None and c in ("TAA", "TAG", "TGA"):
+                elif start is not None and c in stops:
                     if (i - start) // 3 >= min_aa:
                         a, b = (start, i + 2) if strand > 0 else (n - 1 - (i + 2), n - 1 - start)
                         out.append((a, b, strand))
@@ -225,7 +227,7 @@ def build_construct(ref: Reference, seq_id: str, left_end: int, right_start: int
     c = Construct(parts, "".join(chunks), name=name)
     for p in parts:
         if p.role == "insert" and not insert:
-            for i, (a, b, st) in enumerate(_orfs(c.seq[p.a:p.b + 1]), 1):
+            for i, (a, b, st) in enumerate(_orfs(c.seq[p.a:p.b + 1], table=ref.genetic_code(seq_id)), 1):
                 c.features.append(CFeature(f"ORF{i}", f"predicted ORF, {(b - a + 1) // 3 - 1} aa", "orf",
                                            p.a + a, p.a + b, st, "insert"))
             continue
@@ -417,7 +419,7 @@ def _reinitiation(c: Construct, t: CFeature) -> str:
             sc, _, word = sd_score(ctx)
             codon_no = (lost + k) // 3 + 1
             if sc >= 4.5:
-                prot = translate(frag[k:], to_stop=True)
+                prot = translate(frag[k:], to_stop=True, table=f.transl_table)
                 return (f"An in-frame {cod} at codon {codon_no} with a Shine–Dalgarno-like {word} could restart "
                         f"translation, making residues {codon_no}–{codon_no + len(prot.rstrip('*')) - 1} "
                         f"of {total_codons} (the C-terminal part only).")

@@ -1,0 +1,77 @@
+================================================================================
+breseq 0.40.1     http://barricklab.org/breseq
+
+Active Developers: Barrick JE
+Issues/Bugs: https://github.com/barricklab/breseq/issues
+
+License GPLv2+ (GPL-2.0-or-later) https://gnu.org/licenses/gpl.html
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Copyright (c) 2008-2010 Michigan State University
+Copyright (c) 2011-2025 The University of Texas at Austin
+
+If you use breseq in your research, please cite:
+
+  Deatherage, D.E., Barrick, J.E. (2014) Identification of mutations
+  in laboratory-evolved microbes from next-generation sequencing
+  data using breseq. Methods Mol. Biol. 1151: 165–188.
+
+If you use structural variation (junction) predictions, please cite:
+
+  Barrick, J.E., Colburn, G., Deatherage D.E., Traverse, C.C.,
+  Strand, M.D., Borges, J.J., Knoester, D.B., Reba, A., Meyer, A.G. 
+  (2014) Identifying structural variation in haploid microbial genomes 
+  from short-read resequencing data using breseq. BMC Genomics 15:1039.
+================================================================================
+---> bowtie2  :: version 2.5.5 [/path/to/home/Projects/GitHub/breseqy/.engine/bin/bowtie2]
+---> R        :: version 4.5.3 [/path/to/home/Projects/GitHub/breseqy/.engine/bin/R]
++++   NOW PROCESSING Read and reference sequence file input
+  READ FILE::random
+    Converting/filtering FASTQ file...
+    Original base quality format: ILLUMINA_1.3+ New format: SANGER
+    Original reads: 3000 bases: 450000
+    Filtered reads: none
+    Analyzed reads: 3000 bases: 450000
+  ::TOTAL::
+    Original reads: 3000 bases: 450000
+    Analyzed reads: 3000 bases: 450000
+[samtools] faidx /path/to/run/runs/no_reads_aligned/data/reference.fasta
+  REFERENCE: chunk
+  LENGTH: 30000
++++   NOW PROCESSING Read alignment to reference genome
+[system] bowtie2-build -q "/path/to/run/runs/no_reads_aligned/data/reference.fasta" "/path/to/run/runs/no_reads_aligned/02_reference_alignment/reference"
+[system] bowtie2 -t --no-unal -p 4 -L 31 --ma 1 --mp 3 --np 0 --rdg 2,3 --rfg 2,3 --ignore-quals --local -i S,1,0.25 --score-min L,1,0.9 -k 2000 --reorder -x "/path/to/run/runs/no_reads_aligned/02_reference_alignment/reference" -U "/path/to/run/runs/no_reads_aligned/01_sequence_conversion/random.converted.fastq" -S "/path/to/run/runs/no_reads_aligned/02_reference_alignment/random.stage1.sam" --un "/path/to/run/runs/no_reads_aligned/02_reference_alignment/random.stage1.unmatched.fastq"
+Time loading reference: 00:00:00
+Time loading forward index: 00:00:00
+Time loading mirror index: 00:00:00
+Multiseed full-index search: 00:00:00
+3000 reads; of these:
+  3000 (100.00%) were unpaired; of these:
+    3000 (100.00%) aligned 0 times
+    0 (0.00%) aligned exactly 1 time
+    0 (0.00%) aligned >1 times
+0.00% overall alignment rate
+Time searching: 00:00:00
+Overall time: 00:00:00
+[system] bowtie2 -t --no-unal -p 4 -L 20 --ma 1 --mp 3 --np 0 --rdg 2,3 --rfg 2,3 --ignore-quals --local -i S,1,0.25 --score-min L,6,0.2 -k 2000 --reorder -x "/path/to/run/runs/no_reads_aligned/02_reference_alignment/reference" -U "/path/to/run/runs/no_reads_aligned/02_reference_alignment/random.stage1.unmatched.fastq" -S "/path/to/run/runs/no_reads_aligned/02_reference_alignment/random.stage2.matched.sam"
+Time loading reference: 00:00:00
+Time loading forward index: 00:00:00
+Time loading mirror index: 00:00:00
+Multiseed full-index search: 00:00:00
+3000 reads; of these:
+  3000 (100.00%) were unpaired; of these:
+    3000 (100.00%) aligned 0 times
+    0 (0.00%) aligned exactly 1 time
+    0 (0.00%) aligned >1 times
+0.00% overall alignment rate
+Time searching: 00:00:00
++++   NOW PROCESSING Error rates and coverage distribution
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!> FATAL ERROR <!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+Error running command:
+[system] R --vanilla < "/path/to/share/breseq/plot_coverage.r" > "/path/to/run/07_error_calibration/plot.log" in_file=...
+Result code: 256
+FILE: ./libbreseq/common.h   LINE: 1411
+!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!> STACK TRACE <!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+0x000000010287c2d4 _ZN6breseq6SYSTEMENSt3__112basic_stringIcNS0_11char_traitsIcEEN
+0x00000001046db73c main

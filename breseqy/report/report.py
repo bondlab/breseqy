@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import json
+import time
 from html import escape
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,7 +22,8 @@ from breseqy.report.gd import parse_gd
 from breseqy.report.proteins import InterProSettings, annotate_events
 from breseqy.report.qc import run_qc
 from breseqy.report.unmapped import analyse as analyse_unmapped, save as save_unmapped_reads, unmatched_files
-from breseqy.report.reference import Reference, find_run_reference, load_reference
+from breseqy.report.reference import (DEFAULT_TABLE, Reference, code_name, find_run_reference, load_reference,
+                                      run_genetic_code, table_number)
 
 TEMPLATES = Path(__file__).resolve().parent / "templates"
 
@@ -68,6 +70,61 @@ def locate_run(path: str | Path) -> RunFiles:
     return RunFiles(root, gd, summary, find_run_reference(root), ev if ev.is_dir() else None)
 
 
+def coverage_lookup(root: Path, summary: Path | None) -> Callable[[str, int, int], float | None] | None:
+    """(seq_id, a, b) -> read depth over a..b relative to that sequence's average, from breseq's
+    08_mutation_identification/SEQ.coverage.tab (one line per position, in order). None when the
+    table or the average isn't there (e.g. only output/ was kept)."""
+    folder = root / "08_mutation_identification"
+    try:
+        refs = json.loads(summary.read_text())["references"]["reference"] if summary else {}
+        avg = {k: float(v.get("coverage_average") or 0) for k, v in refs.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        avg = {}
+    if not folder.is_dir() or not avg:
+        return None
+
+    def ratio(seq_id: str, a: int, b: int) -> float | None:
+        table, mean = folder / f"{seq_id}.coverage.tab", avg.get(seq_id)
+        if not mean or not table.exists():
+            return None
+        from itertools import islice
+        with open(table, encoding="utf-8", errors="replace") as fh:
+            head = fh.readline().rstrip("\n").split("\t")
+            top, bot, where = head.index("unique_top_cov"), head.index("unique_bot_cov"), head.index("position")
+            total = n = 0
+            for line in islice(fh, max(a - 1, 0), None):     # line k holds position k
+                f = line.split("\t")
+                pos = int(f[where])
+                if pos > b:
+                    break
+                if pos >= a:
+                    total += float(f[top]) + float(f[bot])
+                    n += 1
+        return total / n / mean if n else None
+    return ratio
+
+
+def junction_only_ids(root: Path) -> frozenset[str]:
+    """Sequence names in the junction-only reference files a breseqy run was started with."""
+    try:
+        files = json.loads((root / "breseqy_run.json").read_text())["config"]["options"].get(
+            "junction_only_reference") or []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return frozenset()
+    names = set()
+    for f in files:
+        try:
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if line.startswith(">") and line[1:].split():
+                        names.add(line[1:].split()[0])
+                    elif line.startswith("LOCUS") and len(line.split()) > 1:
+                        names.add(line.split()[1])
+        except OSError:
+            continue
+    return frozenset(names)
+
+
 def _expected_lengths(summary: Path | None) -> dict[str, int]:
     if not summary:
         return {}
@@ -97,7 +154,10 @@ def build_report(run: str | Path, reference: str | Path | None = None, out_dir: 
                  png: bool = True, pdf: bool = True, include_rejected: bool = False,
                  freq_cutoff: float = 0.30, interpro: InterProSettings | None = None,
                  link_breseq_index: bool = True, save_unmapped: bool = True,
+                 genetic_code: int | None = None,
                  progress: Callable[[str, int, int], None] | None = None) -> ReportResult:
+    """genetic_code: code for genes with no /transl_table, used only when breseqy didn't start
+    this run; a breseqy run always uses the code it was started with, so the report matches breseq."""
     def step(msg, i, n):
         if progress:
             progress(msg, i, n)
@@ -109,12 +169,18 @@ def build_report(run: str | Path, reference: str | Path | None = None, out_dir: 
                           "used as the reference.")
     step("Reading results", 0, 4)
     gd = parse_gd(files.gd)
+    code = run_genetic_code(files.root) or table_number(genetic_code)
     try:
-        ref = load_reference(ref_path)
+        ref = load_reference(ref_path, code)
     except (OSError, ValueError) as exc:
         raise ReportError(str(exc)) from exc
     notes = ref.match_ids(_expected_lengths(files.summary) or {s: 0 for s in gd.seq_ids()})
     notes = [n for n in notes if "(0 bp)" not in n]
+    if code != DEFAULT_TABLE:
+        name = code_name(code)
+        notes.append(f"Genes that don't name their own genetic code were translated with code {code} ({name})."
+                     if name else f"Genetic code {code} doesn't exist, so code 11 was used for genes that "
+                                  "don't name their own.")
     qc = run_qc(files.summary)
     notes = qc.warnings + notes
     # reads that matched nothing: is DNA missing from the reference (a plasmid, an insertion)?
@@ -137,7 +203,9 @@ def build_report(run: str | Path, reference: str | Path | None = None, out_dir: 
             except OSError as exc:
                 notes.append(f"Couldn't save the unmatched reads ({exc}).")
     step("Working out effects on genes and proteins", 1, 4)
-    muts, other = build_events(gd, ref, include_rejected=include_rejected)
+    muts, other = build_events(gd, ref, include_rejected=include_rejected,
+                               coverage=coverage_lookup(files.root, files.summary),
+                               junction_only=junction_only_ids(files.root))
     hidden: list[Event] = []
     n_missing = sum(1 for e in other if e.category == "missing")
     if qc.low_coverage and n_missing:
@@ -173,18 +241,36 @@ def build_report(run: str | Path, reference: str | Path | None = None, out_dir: 
     figs.mkdir(parents=True, exist_ok=True)
 
     all_events = muts + other
-    exported_svgs = []
+    # Every event gets an SVG file (fast). Only the most important are drawn into report.html and
+    # exported as PNG/PDF (slow, and big when there are thousands); the rest are drawn when clicked.
+    featured = choose_figures(all_events, freq_cutoff)
+    keys = {e.key for e in featured}
     n = len(all_events)
+    full_svgs: dict[str, str] = {}
+    for old in figs.glob("*.png"):          # PNGs from an earlier build may no longer be made
+        old.unlink()
     for i, ev in enumerate(all_events, 1):
-        step(f"Drawing {ev.key}", i, n)
-        ev.extra["svg_inline"] = event_svg(ev, ref, header=False)
+        if i == 1 or i % 250 == 0:
+            step(f"Writing figure files ({i:,} of {n:,})", i, n)
         full = event_svg(ev, ref, header=True)
         (figs / f"{ev.key}.svg").write_text(full, encoding="utf-8")
-        exported_svgs.append(full)
-        if png:
-            from breseqy.report.export import svg_to_png
-            svg_to_png(full, str(figs / f"{ev.key}.png"))
         ev.extra["evidence_link"] = _evidence_link(files, out, ev)
+        if ev.key in keys:
+            ev.extra["svg_inline"] = event_svg(ev, ref, header=False)
+            full_svgs[ev.key] = full
+    if png:
+        from breseqy.report.export import svg_to_png
+        t0 = time.monotonic()
+        for i, ev in enumerate(featured, 1):
+            svg_to_png(full_svgs[ev.key], str(figs / f"{ev.key}.png"))
+            ev.extra["png"] = True
+            step(f"Drawing figures ({i:,} of {len(featured):,}{_time_left(time.monotonic() - t0, i, len(featured))})",
+                 i, len(featured))
+    exported_svgs = [full_svgs[e.key] for e in all_events if e.key in keys]   # report order
+    if len(featured) < n:
+        notes.append(f"Figures for the {len(featured):,} most important of the {n:,} changes are shown and "
+                     f"saved as PNG and PDF{' (those in at least ' + format(freq_cutoff, '.0%') + ' of reads come first)' if poly else ''}. "
+                     "The others are drawn when you click “Draw this”, which keeps the report fast.")
 
     pdf_path = None
     if pdf and exported_svgs:
@@ -237,12 +323,45 @@ def build_report(run: str | Path, reference: str | Path | None = None, out_dir: 
             link_into_breseq_index(breseq_index, out, pages, html_path)
         except OSError as exc:   # read-only folder etc.: the report itself is still fine
             notes.append(f"Couldn't add links to breseq's index.html ({exc}).")
+    try:
+        (out / "notes.txt").write_text("\n".join(notes) + "\n", encoding="utf-8")   # for Help › Save Diagnostics
+    except OSError:
+        pass
     step("Done", 4, 4)
     return ReportResult(out, html_path, pdf_path, len(muts), len(other), notes)
 
 
 # at low coverage, more missing-coverage regions than this are listed in the table, not drawn
 MC_DRAW_MAX_LOW_COVERAGE = 30
+# figures drawn into report.html and exported as PNG/PDF; the rest are drawn on request
+MAX_FIGURES = 300
+
+
+def figure_priority(e: Event, cutoff: float) -> tuple | None:
+    """Sort key for drawing an event's figure in advance (lower first), or None to draw it only
+    when the reader clicks “Draw this”."""
+    above = e.frequency >= cutoff - 1e-9
+    tier = e.extra.get("tier", 2)        # unassigned evidence (junctions, missing coverage) ranks with tier 2
+    if not above and tier > 2:
+        return None                       # rare silent/intergenic changes and likely sequencing errors
+    return (0 if above else 1, tier)
+
+
+def choose_figures(events: list[Event], cutoff: float, limit: int | None = None) -> list[Event]:
+    """The events to draw in advance, most important first (at most `limit`, default MAX_FIGURES)."""
+    limit = MAX_FIGURES if limit is None else limit
+    keyed = [(k, i, e) for i, e in enumerate(events) if (k := figure_priority(e, cutoff)) is not None]
+    return [e for _, _, e in sorted(keyed, key=lambda t: t[:2])[:limit]]
+
+
+def _time_left(elapsed: float, done: int, total: int) -> str:
+    """', about 40 s left' once there's enough to go on."""
+    if done < 5 or done >= total:
+        return ""
+    left = elapsed / done * (total - done)
+    if left < 5:
+        return ""
+    return f", about {left:.0f} s left" if left < 90 else f", about {left / 60:.0f} min left"
 LINK_START, LINK_END = "<!--breseqy-link-->", "<!--/breseqy-link-->"
 
 
@@ -461,12 +580,15 @@ def main(argv: list[str] | None = None) -> int:
                     help="with --interpro: also run InterProScan jobs for unknown proteins (sends their sequences)")
     ap.add_argument("--no-unmapped", action="store_true",
                     help="don't copy unmatched reads to RUN/unmapped_reads (they're still checked for missing DNA)")
+    ap.add_argument("--genetic-code", type=int, default=None,
+                    help="NCBI genetic code for genes without /transl_table (default 11, or what the "
+                         "breseqy run used)")
     ap.add_argument("--min-frequency", type=float, default=30,
                     help="polymorphism mode: initially hide mutations below this %% of reads (default 30)")
     a = ap.parse_args(argv)
     try:
         res = build_report(a.run, a.reference, a.out, png=not a.no_png, pdf=not a.no_pdf,
-                           save_unmapped=not a.no_unmapped,
+                           save_unmapped=not a.no_unmapped, genetic_code=a.genetic_code,
                            include_rejected=a.include_rejected, freq_cutoff=a.min_frequency / 100,
                            interpro=InterProSettings(online=a.interpro, email=a.email),
                            progress=lambda m, i, n: print(f"  {m}", file=sys.stderr) if i in (0, 1) or m == "Done" else None)

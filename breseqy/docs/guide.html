@@ -44,7 +44,7 @@ where each mutation falls in its gene and protein.</p>
   <li><a href="#insert">Insertions and transposons</a></li>
   <li><a href="#domains">Protein domains (InterPro)</a></li>
   <li><a href="#batch">Many samples: the queue</a></li>
-  <li><a href="#compare">Comparing samples</a></li>
+  <li><a href="#compare">After the run: comparing samples and making a new genome</a></li>
   <li><a href="#trouble">Troubleshooting</a></li>
   <li><a href="#cite">Citing and licenses</a></li>
   <li><a href="#checks">Everything breseqy checks and fixes</a></li>
@@ -133,6 +133,12 @@ opens breseq's own results page.</p>
 </table>
 <p><b>Contig reference files</b> (many contigs from a draft assembly that share one coverage model) are under
 <b>Advanced options › Reference</b>.</p>
+<p><b>Always use genetic code</b> (also under <b>Advanced options › Reference</b>) is the NCBI genetic code for
+genes that don't name their own with <code>/transl_table</code>. Leave it at 11 for bacteria and archaea; use 4
+for Mycoplasma and Spiroplasma (TGA = Trp) or 25 for SR1 and Gracilibacteria (TGA = Gly). Genes that have their
+own <code>/transl_table</code> keep it. When the code isn't 11, breseqy adds it to the other genes in a
+<code>_breseqy</code> copy of the reference before the run, so breseq's pages and the breseqy report call the same
+amino-acid changes. The code is saved with the run, so a report made again later uses it too.</p>
 <p><b>Advanced options</b> hold every other breseq setting, grouped into tabs. Hover over any option to see what
 it does. An empty box means “use breseq's default”, shown in grey. The <b>Command</b> box shows the exact breseq
 command, if you want to note it in a methods section.</p>
@@ -174,13 +180,32 @@ sequencing errors and unassigned missing coverage). Links to them, with counts, 
       truncations, the dashed part is what's lost, and red shows new out-of-frame sequence.</li>
 </ul>
 <p>Every card links to <b>breseq evidence</b>, the read alignments supporting the call. Each picture can be
-saved as PNG or SVG, and <code>breseqy_figures.pdf</code> has them all, one per page, for slides or papers.
+saved as PNG or SVG, and <code>breseqy_figures.pdf</code> has them, one per page, for slides or papers.
 <code>mutations.tsv</code> opens in Excel.</p>
+<p><b>Very large runs:</b> when there are more than 300 changes (common for mixed populations), only the 300 most
+important are drawn into the report and saved as PNG and PDF: first those at or above the frequency slider's
+starting value, then protein and promoter changes. Every other change still has its card, its table row and an
+SVG file; click <b>Draw this</b> (or <i>draw this</i> in the table) to show its figure. A 5,000-mutation report
+takes about 15 seconds this way, and the progress bar shows the time left.</p>
 <p><b>Mixed populations:</b> a slider at the top hides mutations found in fewer than a chosen % of reads
 (starting at 30%).</p>
 <p><b>Other evidence:</b> the last section lists signals breseq found but didn't turn into a mutation call:
-new junctions (grouped into likely insertions or deletions) and regions with no reads. Treat these as leads to
-check.</p>
+new junctions and regions with no reads. breseqy reads the junctions as the events they most likely are, and
+says each one is inferred:</p>
+<ul>
+  <li><b>IS insertion:</b> two junctions from the same site into copies of an insertion sequence.</li>
+  <li><b>Deletion:</b> one junction joining two places on the same strand, skipping the DNA between them.</li>
+  <li><b>Tandem duplication:</b> one junction joining the end of a segment back to its start. breseqy checks the
+      read coverage across the segment (about 2× the average supports it) when breseq's coverage table is in the
+      folder.</li>
+  <li><b>Inversion:</b> two junctions, one at each end of a segment, joining DNA in opposite orientations.</li>
+  <li><b>Plasmid or contig inserted:</b> two junctions from the same site into another replicon (a plasmid
+      joining the chromosome, as in a co-integrate) or into a junction-only reference such as a contig from
+      <code>unmapped_reads/</code>.</li>
+  <li>A single junction between two replicons, into a contig, or in opposite orientations is described as one end
+      of such an event.</li>
+</ul>
+<p>Treat these as leads to check.</p>
 
 <h2 id="insert">5. Insertions and transposons</h2>
 <p>When an insertion sequence (IS), transposon or other DNA is inserted, its card has an extra picture,
@@ -218,7 +243,8 @@ Mac so each protein is looked up once. You're asked about this the first time yo
 <p>Samples run one after another, each with its own report. You can pause after the current sample, cancel,
 reorder, or run a failed sample again. The queue is saved: if you quit, it carries on next time you start it.</p>
 
-<h2 id="compare">8. Comparing samples</h2>
+<h2 id="compare">8. After the run: comparing samples and making a new genome</h2>
+<h3>Comparing samples</h3>
 <p>When a batch finishes, breseqy compares its samples automatically (or use the <b>Compare</b> tab with any
 finished results folders that used the same reference). <code>comparison.html</code> shows:</p>
 <ul>
@@ -227,6 +253,41 @@ finished results folders that used the same reference). <code>comparison.html</c
   <li>A <b>table of every change × sample</b>, with the % of reads in each. Changes present in <i>every</i> sample
       were probably already in the starting strain; a checkbox hides them. Click a cell to open that sample's card.</li>
   <li>breseq's own <b>gdtools COMPARE</b> table, and <code>comparison.tsv</code> for Excel.</li>
+</ul>
+
+<h3 id="newgenome">New genome: a GenBank file of your strain</h3>
+<p>The <b>New genome</b> tab turns a finished run into a GenBank file of the strain you sequenced: the reference
+with every mutation breseq found put in. Use it as the reference for the next round of experiments, so only new
+mutations show up.</p>
+<ol>
+  <li><b>Mutation report.</b> It starts with the last report breseqy made (or choose another results folder) and
+      lists every change, all ticked: breseq's mutations, and the events breseqy works out from new junctions (IS
+      insertions, deletions, tandem duplications, inversions). Untick any you don't want. Never applied:
+      polymorphisms (changes in only some of the reads), missing-coverage regions, and junctions breseqy can't
+      interpret; they're listed in grey with the reason. Changes in homopolymer runs (like AAAAAAA → AAAAAA), a
+      common sequencing error, are left out unless you tick <b>Include changes in homopolymer runs</b>.</li>
+  <li><b>Extra DNA and reference check.</b> Contigs pieced together from reads that didn't match the reference
+      are listed, and <b>Add DNA File…</b> adds a plasmid or any other sequence (a GenBank file keeps its
+      annotation). <b>Find Where They Go</b> runs breseq again with them as junction-only references; a sequence
+      joined to the genome at both ends is inserted there. Anything else goes in as a separate sequence whose note
+      says which of its ends were found. Problems in the reference file (see section 11) are fixed in the new
+      genome; coordinates don't change.</li>
+  <li><b>Build and Save…</b> writes the new GenBank file (by default in <code>new_genome/</code> in the results
+      folder) and a table of every change with its new position (<code>.changes.tsv</code>).</li>
+  <li><b>Run breseq on the New Genome</b> maps the same reads to it (coverage limited to 60× unless you tick
+      <b>Use all reads</b>). A perfect genome gives no mutations and no new junctions. If something is left,
+      <b>Apply What's Left</b> loads it so you can build again.</li>
+</ol>
+<p>In the new file:</p>
+<ul>
+  <li>Sequence names stay the same, so Compare still works; the COMMENT says how the file was made.</li>
+  <li>Genes broken by a frameshift, a new stop, a deletion or an inversion keep their original coordinates, are
+      marked <code>/pseudo</code>, and get a <code>/note</code> saying what happened.</li>
+  <li>Inserted DNA, events read from junctions, and other big changes (50 bp or more) get a
+      <code>misc_feature</code> with a <code>/note</code> starting “breseqy:”. Single-base changes and small indels
+      don't. Features removed with deleted DNA are listed in the note at the deletion.</li>
+  <li>Copies of genes made by an insertion or duplication get new locus tags (for example
+      <code>GSU0252_ins1</code>, <code>GSU0814_dup1</code>) and a note.</li>
 </ul>
 
 <h2 id="trouble">9. Troubleshooting</h2>
@@ -238,9 +299,16 @@ finished results folders that used the same reference). <code>comparison.html</c
       from the sequencing facility; the original is usually fine.</td></tr>
   <tr><td>“Only N% of reads matched the reference”</td><td>Check that the reference is the strain you sequenced
       (and includes its plasmids), and that the sample isn't contaminated.</td></tr>
-  <tr><td>breseq stopped with an error</td><td>Read the last lines of the log at the bottom of the window. Common
-      causes: reads that don't match the reference, a reference without sequence, or a full disk. The full log is
-      saved as <code>breseqy_run.log</code> in the results folder.</td></tr>
+  <tr><td>breseq stopped with an error</td><td>breseqy says why in plain English (in a window, in the log and in
+      the queue) and what to do: for example a full disk, too little memory, a results folder it can't write to, a
+      broken reference or read file, or reads that don't match the reference. If it doesn't recognise the error it
+      shows the last lines of the log. The full log is saved as <code>breseqy_run.log</code> in the results folder.</td></tr>
+  <tr><td>Need help from someone else</td><td><b>Help › Save Diagnostics</b> puts a zip on the Desktop with the
+      run's log, settings, breseq's summary and the versions of everything (never reads, the genome, or email
+      addresses). Send that zip.</td></tr>
+  <tr><td>“Is this the right reference?”</td><td>Before a run, few of the reads' DNA matched the reference. Check
+      that the reference is the strain you sequenced and includes its plasmids (add a plasmid as a second
+      reference), and that the read files belong to this sample.</td></tr>
   <tr><td>No gene names in the report</td><td>The reference was FASTA or had no genes; use a GenBank (full) file.</td></tr>
   <tr><td>No protein domains</td><td>Turn on <b>Preferences › Look up protein domains online</b> and rebuild the
       report (File › Make Report for an Existing breseq Folder).</td></tr>
@@ -280,6 +348,8 @@ copy named <code>NAME_breseqy.gbk</code> (or <code>.fasta</code>) next to the or
   <tr><td>Sequence names with characters breseq can mangle (spaces, <code>|</code>, NCBI <code>gi|…|ref|NC_000913.2|</code> headers)</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: replaced with a clean name (for NCBI headers, the accession), noting the old name in FASTA headers.</td></tr>
   <tr><td>The same sequence name twice, in one file or across reference files</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: later ones renamed <code>NAME_2</code>, …</td></tr>
   <tr><td>FASTA record with a name but no sequence</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: left out.</td></tr>
+  <tr><td>Qualifiers pasted inside the value of one that takes no value, e.g. <code>/ribosomal_slippage="/transl_table=11 /product=""peptide chain release factor 2"</code> or <code>/pseudo="/standard_name=""gene"</code> (left by some editors; 43 genes in the <i>G. sulfurreducens</i> file, including prfB)</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: split back into separate qualifiers, so breseq sees the gene's product and genetic code. Reports made from the original file read them correctly too.</td></tr>
+  <tr><td>Genes with no <code>/transl_table</code> when <b>Always use genetic code</b> isn't 11 (breseq would read them with code 11)</td><td><b>Fixed</b> in the <code>_breseqy</code> copy: given <code>/transl_table</code> with the chosen code. Genes that already have one keep it. Nothing is changed when the setting is 11.</td></tr>
   <tr><td>A fixed copy made earlier is next to the file</td><td>Offers <b>Use the Fixed Copy</b> instead of fixing again.</td></tr>
 </table>
 
@@ -310,6 +380,7 @@ copy named <code>NAME_breseqy.gbk</code> (or <code>.fasta</code>) next to the or
   <tr><td>Only R1 or only R2 of a pair</td><td>A note in the log only: breseq doesn't use pairing.</td></tr>
   <tr><td>Reads on a network, external/USB, or cloud-synced drive (iCloud, Google Drive, Dropbox)</td><td>Offers <b>Copy to This Mac</b> (into <code>reads/</code> in the results folder), checking free space first. The queue warns before starting.</td></tr>
   <tr><td>Queue: some samples have a damaged read file</td><td>Only those samples are marked Failed; the rest run.</td></tr>
+  <tr><td>Reads that don't come from the reference (wrong strain or species, a missing plasmid, contamination)</td><td>Before a run, about 20,000 reads are compared with the reference by their 31-letter pieces of DNA (about a second). Reads from the right strain usually match 95% or more; below 60%, <b>Is this the right reference?</b> asks whether to run anyway. When the queue starts, every waiting sample is checked the same way and those that don't match are listed once: skip them (marked Failed, with the reason), run them anyway, or cancel. The share is noted in the log either way.</td></tr>
 </table>
 
 <h3>The results folder</h3>
@@ -330,6 +401,9 @@ copy named <code>NAME_breseqy.gbk</code> (or <code>.fasta</code>) next to the or
   <tr><td>Cancelling</td><td>Stops breseq and everything it started (bowtie2, R); running again in the same folder resumes.</td></tr>
   <tr><td>breseqy quits or crashes while the queue is running</td><td>Samples that were running go back to Waiting next launch.</td></tr>
   <tr><td>First launch / engine missing</td><td>Unpacks the built-in breseq, bowtie2 and R (one time); <b>Help › Test breseqy Installation</b> runs a small check.</td></tr>
+  <tr><td>breseq stops with an error</td><td>The end of the log is matched against known failures: disk full, out of memory or stopped by macOS, permission denied, a missing input file, a damaged breseq installation, an unreadable or incomplete reference, a reference with no sequence, bowtie2 indexing or alignment failing, a broken FASTQ file, reads that don't match the reference, reads that differ greatly from it, and R failing. The cause and what to do are shown in a window, the log, the queue and <code>breseqy_run.json</code>; unknown errors show the last lines of the log and point to <b>Help › Save Diagnostics</b>.</td></tr>
+  <tr><td>macOS stops breseq (for example when memory runs out)</td><td>Noticed and reported as such, instead of as a plain error code.</td></tr>
+  <tr><td>Sending details to someone who can help</td><td><b>Help › Save Diagnostics</b> zips the log, run settings, breseq's summary, the report notes, preferences and versions; email addresses are removed and reads and the genome are never included.</td></tr>
   <tr><td>Spaces in paths and conflicting software on the Mac (other R or conda installs)</td><td>The engine lives in a folder without spaces (<code>~/Library/breseqy</code>) and runs with its own clean settings.</td></tr>
 </table>
 
@@ -349,13 +423,32 @@ copy named <code>NAME_breseqy.gbk</code> (or <code>.fasta</code>) next to the or
   <tr><td>breseq's copy of the reference loses annotations (signal peptides, heme sites)</td><td>Uses the original GenBank file recorded for the run, if it's still there; otherwise breseq's <code>data/reference.gff3</code>.</td></tr>
   <tr><td>Sequence names differ between breseq and the GenBank file</td><td>Matched by sequence length, with a note.</td></tr>
   <tr><td>Genes split into pieces, or spanning the origin of a circular chromosome</td><td>Joined into one gene; pieces more than 5 kb apart are kept as separate genes.</td></tr>
+  <tr><td>Organism uses a different genetic code (for example Mycoplasma and Spiroplasma, where TGA means Trp)</td><td>Each gene is translated with the code in its <code>/transl_table</code>, so TGA isn't called a stop codon where it codes for an amino acid. Genes without one (or with an unreadable value) use <b>Always use genetic code</b> from the run's settings, 11 unless changed; so do predicted ORFs in inserted DNA. Alternative start codons (GTG, TTG and others) are read as Met. When the code isn't 11 the report says so at the top.</td></tr>
   <tr><td>Folder has no <code>data/reference.gff3</code> (only <code>output/</code> was kept)</td><td>Asks for the GenBank file.</td></tr>
   <tr><td>Junction across the origin of a circular chromosome</td><td>Not reported as a mutation.</td></tr>
-  <tr><td>Pairs of junctions breseq left unassigned</td><td>Interpreted as IS insertions or deletions where they fit; shown as leads to check.</td></tr>
+  <tr><td>Junctions breseq left unassigned</td><td>Interpreted where they fit as IS insertions, deletions, tandem duplications (checked against read coverage), inversions, or a plasmid or junction-only contig inserted; single junctions between replicons, into a contig, or in opposite orientations are described as one end of such an event. All are labelled as inferred, and shown as leads to check.</td></tr>
+  <tr><td>A junction from the last base of a circular replicon back to its first</td><td>Not read as a duplication of the whole replicon: it's just the circle closing.</td></tr>
+  <tr><td>Thousands of changes (mixed populations), which made reports slow and huge</td><td>Only the 300 most important figures are drawn into the report and saved as PNG/PDF; the rest are drawn when you click <b>Draw this</b>. Every change keeps its SVG file, card and table row. The progress bar shows the time left.</td></tr>
   <tr><td>Link from breseq's <code>index.html</code></td><td>Added once (replaced, never duplicated, on rebuild) without changing anything else; if breseq's page is missing the report says so.</td></tr>
   <tr><td>Results folder is read-only</td><td>The report is still made; a note says the link couldn't be added.</td></tr>
   <tr><td>InterPro lookups fail, a protein isn't in InterPro yet, or InterProScan jobs are still running</td><td>Noted at the top of the report; results already found are kept and saved on the Mac.</td></tr>
   <tr><td>Email address for InterProScan typed wrongly</td><td>Preferences checks it looks like an email before saving.</td></tr>
+</table>
+
+<h3>Making a new genome</h3>
+<table>
+  <tr><th>Problem</th><th>What breseqy does</th></tr>
+  <tr><td>breseq's tool for putting mutations in (gdtools APPLY) re-wraps long qualifier text, inserting spaces mid-word, copies notes into <code>/product</code>, and adds <code>/accession</code>, <code>/name</code>, <code>/phase</code> and <code>/type</code> to every feature</td><td>Every feature's qualifiers are restored from the reference, in their original order.</td></tr>
+  <tr><td>Partial gene ends (<code>&lt;</code> and <code>&gt;</code>) lost, and untouched gene fragments marked <code>/pseudo</code></td><td>Partial ends restored; <code>/pseudo</code> kept only where a change really falls in the gene.</td></tr>
+  <tr><td>Protein translations left as they were before a change</td><td><code>/translation</code> worked out again with the gene's genetic code; a new stop marks the gene <code>/pseudo</code>.</td></tr>
+  <tr><td>Selenocysteine (<code>/transl_except</code>) and tRNA anticodon positions that would point to the wrong place after an upstream insertion or deletion</td><td>Moved with their gene.</td></tr>
+  <tr><td>Copies made by an IS insertion or duplication with the same locus tag as the original</td><td>Renamed <code>TAG_ins1</code>, <code>TAG_dup1</code>, … with a note; the original keeps its tag.</td></tr>
+  <tr><td>Identical twin features in the reference (for example a palindrome annotated on both strands)</td><td>Matched one to one, so neither is lost or mistaken for a copy.</td></tr>
+  <tr><td>Features inside deleted DNA disappearing without a trace</td><td>Listed in the note at the deletion.</td></tr>
+  <tr><td>A gene split by an inversion breakpoint (not marked by gdtools)</td><td>Marked <code>/pseudo</code> with a note.</td></tr>
+  <tr><td>Insertions breseq left as two junctions (IS elements, plasmid or contig DNA)</td><td>The inserted DNA is copied from the copy the junctions point to, with the target-site duplication; its genes are copied with new tags.</td></tr>
+  <tr><td>Extra DNA joined to the genome at only one end, or only to repeats</td><td>Not placed (that would be a guess); added as a separate sequence with a note of the junctions found.</td></tr>
+  <tr><td>Results folder you can't write to</td><td>Working files go next to the new GenBank file instead.</td></tr>
 </table>
 </main>
 </body>

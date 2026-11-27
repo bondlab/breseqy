@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Callable
 
 from breseqy.report.gd import GDItem, GenomeDiff
 from breseqy.report.reference import Feature, Reference, revcomp, translate
@@ -138,10 +139,11 @@ def _apply(ref: Reference, f: Feature, m: GDItem, new_seq: str, a: int, b: int, 
 
 
 def _protein_change(ref: Reference, f: Feature, mutated: str, wt: str) -> ProteinChange:
-    ref_full = translate(wt[: f.length], to_stop=False)
-    ref_p = translate(wt, to_stop=True).rstrip("*")
+    code = f.transl_table
+    ref_full = translate(wt[: f.length], to_stop=False, table=code)
+    ref_p = translate(wt, to_stop=True, table=code).rstrip("*")
     ref_len = len(ref_full.rstrip("*"))
-    new_p = translate(mutated, to_stop=True)
+    new_p = translate(mutated, to_stop=True, table=code)
     has_stop = new_p.endswith("*")
     new_p = new_p.rstrip("*")
     if ref_p:
@@ -341,19 +343,12 @@ def build_mutation_event(m: GDItem, ref: Reference, run_has_poly: bool = False) 
         ev.category = "amplification"
         ev.change = f"×{n} copies of {fmt_bp(size)}"
         ev.extra["copies"] = n
-        ev.genes = _gene_hits_span(ref, sid, pos, pos + size - 1)
-        for h in ev.genes:
-            if h.relation == "whole" and h.feature.is_coding:
-                h.protein = ProteinChange("amplified", len(ref.protein(h.feature)), detail=f"{n} copies")
+        ev.genes = _amplified_hits(ref, sid, pos, pos + size - 1, n)
     elif t == "INV":
         size = m.int("size")
         ev.category = "inversion"
         ev.change = f"inversion of {fmt_bp(size)}"
-        ev.genes = _gene_hits_span(ref, sid, pos, pos + size - 1)
-        for h in ev.genes:
-            if h.relation == "partial" and h.feature.is_coding:
-                h.protein = ProteinChange("interrupted", len(ref.protein(h.feature)),
-                                          detail="disrupted by the inversion breakpoint")
+        ev.genes = _inverted_hits(ref, sid, pos, pos + size - 1)
     elif t in ("CON", "INT"):
         size = m.int("size")
         ev.category = "conversion"
@@ -366,6 +361,23 @@ def build_mutation_event(m: GDItem, ref: Reference, run_has_poly: bool = False) 
 
 def _short(s: str, n: int = 12) -> str:
     return s if len(s) <= n else f"{s[:5]}…{s[-4:]}"
+
+
+def _amplified_hits(ref: Reference, sid: str, a: int, b: int, copies: int) -> list[GeneHit]:
+    hits = _gene_hits_span(ref, sid, a, b)
+    for h in hits:
+        if h.relation == "whole" and h.feature.is_coding:
+            h.protein = ProteinChange("amplified", len(ref.protein(h.feature)), detail=f"{copies} copies")
+    return hits
+
+
+def _inverted_hits(ref: Reference, sid: str, a: int, b: int) -> list[GeneHit]:
+    hits = _gene_hits_span(ref, sid, a, b)
+    for h in hits:
+        if h.relation == "partial" and h.feature.is_coding:
+            h.protein = ProteinChange("interrupted", len(ref.protein(h.feature)),
+                                      detail="disrupted by the inversion breakpoint")
+    return hits
 
 
 def _span_deletion(ev: Event, ref: Reference, m: GDItem | None, a: int, b: int) -> None:
@@ -488,9 +500,23 @@ def _element_name(*products: str) -> str:
     return "repeat element"
 
 
-def interpret_junctions(jcs: list[GDItem], ref: Reference, pair_window: int = 40) -> list[Event]:
-    """Group unassigned JC items: IS-like insertions (pairs), deletions, other junctions.
-    Pairing logic ported from viewvariants/breseq_junction_view.py."""
+ORIGIN_SLOP = 10   # a junction from a replicon's last base back to its first is just the circle closing
+
+
+def interpret_junctions(jcs: list[GDItem], ref: Reference, pair_window: int = 40,
+                        coverage: Callable[[str, int, int], float | None] | None = None,
+                        junction_only: frozenset[str] = frozenset()) -> list[Event]:
+    """Group unassigned JC items into the events they most likely are. All of these are inferred.
+
+    Pairs: IS-like insertions (one side in a repeat; ported from viewvariants/breseq_junction_view.py),
+    inversions (a (−,−) and a (+,+) junction at the two ends of a segment), and insertions of DNA
+    from another replicon or from a junction-only reference such as a contig of unmatched reads.
+    Single junctions: deletions, tandem duplications (checked against read coverage when
+    `coverage(seq_id, a, b)` can give the depth relative to the replicon's average), and anything
+    else as a plain new junction, described by what it connects.
+
+    breseq's strand convention: a side with strand −1 contributes reference DNA ending at its
+    position, +1 DNA starting at it."""
     events: list[Event] = []
     used: set[str] = set()
     cands = []
@@ -515,22 +541,34 @@ def interpret_junctions(jcs: list[GDItem], ref: Reference, pair_window: int = 40
             _, jB, rB, uB = best
             used.update([jA.id, jB.id])
             events.append(_jc_insertion(jA, rA, uA, jB, rB, uB, ref))
+    events += _pair_inversions([jc for jc in jcs if jc.id not in used], ref, used, pair_window)
+    events += _pair_foreign_insertions([jc for jc in jcs if jc.id not in used], ref, used, pair_window,
+                                       junction_only)
     for jc in jcs:
         if jc.id in used:
             continue
         s1, s2 = _jc_side(jc, 1), _jc_side(jc, 2)
         a, b = (s1, s2) if s1["pos"] <= s2["pos"] else (s2, s1)
         freq = jc.float("frequency", 1.0) or 1.0
-        if (s1["seq_id"] == s2["seq_id"] and a["strand"] == -1 and b["strand"] == 1
-                and not a["redundant"] and not b["redundant"] and b["pos"] - a["pos"] > 1):
+        same = s1["seq_id"] == s2["seq_id"]
+        unique = not a["redundant"] and not b["redundant"]
+        if same and unique and a["strand"] == -1 and b["strand"] == 1 and b["pos"] - a["pos"] > 1:
             ev = Event(key=f"JC_{jc.id}", type="JC", category="deletion", seq_id=a["seq_id"],
                        start=a["pos"] + 1, end=b["pos"] - 1, items=[jc], assigned=False, frequency=freq)
             ev.change = f"Δ{fmt_bp(ev.size)} (from junction)"
             _span_deletion(ev, ref, None, ev.start, ev.end)
+        elif (same and unique and a["strand"] == 1 and b["strand"] == -1 and b["pos"] > a["pos"]
+              and not _closes_circle(ref, a, b)):
+            ev = _jc_duplication(jc, a, b, ref, coverage, freq)
         else:
             ev = Event(key=f"JC_{jc.id}", type="JC", category="junction", seq_id=s1["seq_id"],
                        start=s1["pos"], end=s1["pos"], items=[jc], assigned=False, frequency=freq)
             ev.extra.update(side1=s1, side2=s2)
+            if not same:
+                foreign = [x["seq_id"] for x in (s1, s2) if _is_foreign(ref, x["seq_id"], junction_only)]
+                ev.extra.update(link="contig" if foreign else "replicon", foreign=foreign[0] if foreign else "")
+            elif a["strand"] == b["strand"]:
+                ev.extra["link"] = "flipped"
             ev.change = f"{s1['seq_id']}:{s1['pos']:,} ↔ {s2['seq_id']}:{s2['pos']:,}"
             for s in (s1, s2):
                 for f in ref.features_in(s["seq_id"], s["pos"], s["pos"]):
@@ -556,10 +594,21 @@ def _jc_insertion(jA, rA, uA, jB, rB, uB, ref: Reference) -> Event:
     ev = Event(key=f"JC_{jl.id}_{jr.id}", type="JC", category="mobile", seq_id=ul["seq_id"],
                start=site, end=max(left_end, right_start), items=[jl, jr], assigned=False, frequency=freq)
     ev.extra.update(element=name, element_strand=1 if forward else -1, duplication=max(dup, 0),
-                    element_length=e2 - e1 + 1, element_copy=(rA["seq_id"], e1, e2))
+                    element_length=e2 - e1 + 1, element_copy=(rA["seq_id"], e1, e2),
+                    left_end=left_end, right_start=right_start,
+                    insert_strand=1 if forward else -1)    # element_strand may be redrawn by the gene direction
     _attach_construct(ev, ref, left_end, right_start, (rA["seq_id"], e1, e2, 1 if forward else -1), name=name)
     ev.change = f"+{name} ({fmt_bp(e2 - e1 + 1)})"
-    for f in [f for f in ref.features_in(ev.seq_id, site, site) if f.category != "mobile"]:
+    ev.genes = _site_hits(ref, ev.seq_id, site, name)
+    ev.severity = _severity_from(ev.genes)
+    ev.title, ev.sentence = describe(ev, ref)
+    return ev
+
+
+def _site_hits(ref: Reference, seq_id: str, site: int, name: str) -> list[GeneHit]:
+    """Genes interrupted by DNA inserted at `site`, or the genes on either side."""
+    hits = []
+    for f in [f for f in ref.features_in(seq_id, site, site) if f.category != "mobile"]:
         h = GeneHit(f, "coding", gene_offset(f, site), gene_offset(f, site))
         if f.is_coding:
             plen = len(ref.protein(f))
@@ -567,9 +616,121 @@ def _jc_insertion(jA, rA, uA, jB, rB, uB, ref: Reference) -> Event:
             h.protein = ProteinChange("interrupted", plen, aa, aa + 1, plen, f"::{name}@{aa}",
                                       f"interrupted after amino acid {aa} of {plen} "
                                       f"({100 * aa / max(plen, 1):.0f}% of the protein kept)")
-        ev.genes.append(h)
-    if not ev.genes:
-        ev.genes = _flanking(ref, ev.seq_id, site, site)
+        hits.append(h)
+    return hits or _flanking(ref, seq_id, site, site)
+
+
+def _is_foreign(ref: Reference, seq_id: str, junction_only: frozenset[str]) -> bool:
+    """A junction-only reference (e.g. a contig of unmatched reads) rather than a reference replicon."""
+    return seq_id in junction_only or not ref.length(seq_id)
+
+
+def _closes_circle(ref: Reference, a: dict, b: dict) -> bool:
+    L = ref.length(a["seq_id"])
+    return bool(L) and a["pos"] <= ORIGIN_SLOP and b["pos"] >= L - ORIGIN_SLOP
+
+
+def _jc_freq(*jcs: GDItem) -> float:
+    return min(jc.float("frequency", 1.0) or 1.0 for jc in jcs)
+
+
+def _jc_duplication(jc: GDItem, a: dict, b: dict, ref: Reference, coverage, freq: float) -> Event:
+    """[..b][a..]: the end of segment a..b joined back to its start, i.e. two copies in a row."""
+    ev = Event(key=f"JC_{jc.id}", type="JC", category="amplification", seq_id=a["seq_id"],
+               start=a["pos"], end=b["pos"], items=[jc], assigned=False, frequency=freq)
+    ratio = None
+    if coverage:
+        try:
+            ratio = coverage(ev.seq_id, ev.start, ev.end)
+        except Exception:      # coverage is a cross-check; never break the report over it
+            ratio = None
+    ev.extra.update(copies=2, coverage_ratio=ratio)
+    ev.change = f"×2 copies of {fmt_bp(ev.size)} (from junction)"
+    ev.genes = _amplified_hits(ref, ev.seq_id, ev.start, ev.end, 2)
+    return ev
+
+
+def _pair_inversions(jcs: list[GDItem], ref: Reference, used: set[str], window: int) -> list[Event]:
+    """An inversion of a..b leaves two junctions: (a-1, −)↔(b, −) and (a, +)↔(b+1, +)."""
+    minus, plus = [], []
+    for jc in jcs:
+        s1, s2 = _jc_side(jc, 1), _jc_side(jc, 2)
+        if s1["seq_id"] != s2["seq_id"] or s1["redundant"] or s2["redundant"] or s1["strand"] != s2["strand"]:
+            continue
+        lo, hi = sorted((s1["pos"], s2["pos"]))
+        if hi - lo >= 2:
+            (minus if s1["strand"] < 0 else plus).append((jc, s1["seq_id"], lo, hi))
+    out = []
+    for jA, sid, x1, y1 in minus:
+        best = None
+        for jB, sid_b, x2, y2 in plus:
+            if jB.id in used or sid_b != sid:
+                continue
+            dx, dy = abs(x2 - (x1 + 1)), abs(y2 - (y1 + 1))
+            if dx <= window and dy <= window and (best is None or dx + dy < best[0]):
+                best = (dx + dy, jB)
+        if best:
+            jB = best[1]
+            used.update([jA.id, jB.id])
+            ev = Event(key=f"JC_{jA.id}_{jB.id}", type="JC", category="inversion", seq_id=sid, start=x1 + 1,
+                       end=y1, items=[jA, jB], assigned=False, frequency=_jc_freq(jA, jB))
+            ev.change = f"inversion of {fmt_bp(ev.size)} (from junctions)"
+            ev.genes = _inverted_hits(ref, sid, ev.start, ev.end)
+            ev.severity = _severity_from(ev.genes)
+            ev.title, ev.sentence = describe(ev, ref)
+            out.append(ev)
+    return out
+
+
+def _pair_foreign_insertions(jcs: list[GDItem], ref: Reference, used: set[str], window: int,
+                             junction_only: frozenset[str]) -> list[Event]:
+    """Two junctions from the same spot on one replicon (the target) into another sequence (a
+    plasmid, another chromosome or a junction-only contig): that DNA was inserted there."""
+    cross = [(jc, _jc_side(jc, 1), _jc_side(jc, 2)) for jc in jcs]
+    cross = [c for c in cross if ref.resolve(c[1]["seq_id"]) != ref.resolve(c[2]["seq_id"])]
+    cands = []
+    for i, (jA, a1, a2) in enumerate(cross):
+        for jB, b1, b2 in cross[i + 1:]:
+            for tA, oA in ((a1, a2), (a2, a1)):
+                for tB, oB in ((b1, b2), (b2, b1)):
+                    if (tA["seq_id"] != tB["seq_id"] or oA["seq_id"] != oB["seq_id"]
+                            or tA["redundant"] or tB["redundant"] or tA["strand"] == tB["strand"]
+                            or oA["strand"] == oB["strand"] or abs(tA["pos"] - tB["pos"]) > window
+                            or _is_foreign(ref, tA["seq_id"], junction_only)):
+                        continue
+                    # when both sides would fit (a plasmid joined to a chromosome), the bigger one is the target
+                    score = (-ref.length(tA["seq_id"]), abs(tA["pos"] - tB["pos"]))
+                    cands.append((score, (jA, tA, oA, jB, tB, oB)))
+    out = []
+    for _, (jA, tA, oA, jB, tB, oB) in sorted(cands, key=lambda c: c[0]):
+        if jA.id in used or jB.id in used:
+            continue
+        used.update([jA.id, jB.id])
+        out.append(_jc_foreign_insertion(jA, tA, oA, jB, tB, oB, ref, window, junction_only))
+    return out
+
+
+def _jc_foreign_insertion(jA, tA, oA, jB, tB, oB, ref: Reference, window: int,
+                          junction_only: frozenset[str]) -> Event:
+    # left junction: target DNA ends at left_end (−); right junction: target DNA starts at right_start (+)
+    (jl, tl, ol), (jr, tr, or_) = ((jA, tA, oA), (jB, tB, oB)) if tA["strand"] < 0 else ((jB, tB, oB), (jA, tA, oA))
+    left_end, right_start = tl["pos"], tr["pos"]
+    src, Ls = ol["seq_id"], ref.length(ol["seq_id"])
+    forward = ol["strand"] > 0                 # the inserted DNA reads upward from the left junction
+    start, end = (ol["pos"], or_["pos"]) if forward else (or_["pos"], ol["pos"])
+    wraps = end < start
+    length = (Ls - start + 1 + end if Ls else 0) if wraps else end - start + 1
+    whole = bool(Ls) and length >= Ls - 2 * window
+    site = min(left_end, right_start)
+    ev = Event(key=f"JC_{jl.id}_{jr.id}", type="JC", category="insertion", seq_id=tl["seq_id"], start=site,
+               end=max(left_end, right_start), items=[jl, jr], assigned=False, frequency=_jc_freq(jl, jr))
+    ev.extra.update(element=src, element_strand=1 if forward else -1, element_length=length,
+                    duplication=max(left_end - right_start + 1, 0), insert_source=src,
+                    insert_kind="contig" if _is_foreign(ref, src, junction_only) else "replicon",
+                    insert_whole=whole, insert_range=(start, end), left_end=left_end, right_start=right_start,
+                    insert_strand=1 if forward else -1)
+    ev.change = f"+{src}" + (f" ({fmt_bp(length)})" if length else "")
+    ev.genes = _site_hits(ref, ev.seq_id, site, src)
     ev.severity = _severity_from(ev.genes)
     ev.title, ev.sentence = describe(ev, ref)
     return ev
@@ -613,10 +774,49 @@ def _describe(ev: Event, ref: Reference) -> tuple[str, str]:
         s1, s2 = ev.extra["side1"], ev.extra["side2"]
         g1 = s1["gene_name"] or "intergenic"
         g2 = s2["gene_name"] or "intergenic"
-        s = (f"Reads join {s1['seq_id']}:{s1['pos']:,} ({g1}) to {s2['seq_id']}:{s2['pos']:,} ({g2}), "
-             "a connection not present in the reference. It may be a rearrangement, an insertion, or part "
-             "of a larger event breseq couldn't fully resolve." + freq)
+        joined = f"Reads join {s1['seq_id']}:{s1['pos']:,} ({g1}) to {s2['seq_id']}:{s2['pos']:,} ({g2})"
+        link = ev.extra.get("link")
+        if link == "replicon":
+            return (f"New junction {s1['seq_id']} ↔ {s2['seq_id']}",
+                    f"{joined}, two different DNA molecules in the reference. A plasmid joining the chromosome "
+                    "(integration, or a co-integrate) leaves a pair of junctions like this; only one end was "
+                    "found here." + freq)
+        if link == "contig":
+            return (f"New junction {s1['seq_id']} ↔ {s2['seq_id']}",
+                    f"{joined}. {ev.extra['foreign']} is one of the extra sequences given as junction-only references (for "
+                    "example a contig pieced together from reads that didn't match the reference), so this may "
+                    "be one end of an insertion of that DNA; the other end wasn't found." + freq)
+        if link == "flipped":
+            span = fmt_bp(abs(s2["pos"] - s1["pos"]))
+            return (f"New junction {g1} ↔ {g2}",
+                    f"{joined}, with the two sides in opposite orientations, as at one end of an inversion of the "
+                    f"{span} between them; the matching other end wasn't found." + freq)
+        s = (f"{joined}, a connection not present in the reference. It may be a rearrangement, an insertion, "
+             "or part of a larger event breseq couldn't fully resolve." + freq)
         return f"New junction {g1} ↔ {g2}", s
+    if ev.category == "insertion" and ev.type == "JC":
+        x = ev.extra
+        src, a, b, n = x["insert_source"], *x["insert_range"], x["element_length"]
+        at = f"{ev.seq_id}:{ev.start:,}"
+        if x["insert_whole"]:
+            what = f"All of {src} ({fmt_bp(n)}) appears to be joined into {ev.seq_id} at {at}"
+        else:
+            what = (f"Part of {src} ({a:,}–{b:,}" + (f", {fmt_bp(n)}" if n else "") + f") appears to be "
+                    f"inserted at {at}")
+        if prot:
+            s = f"{what}, inside {_gene_phrase(prot[0].feature)}: {prot[0].protein.detail}."
+        elif inside:
+            s = f"{what}, inside {_gene_phrase(inside[0].feature)}."
+        else:
+            s = f"{what}, between genes: {_intergenic_sentence(ev.genes)}."
+        if x["insert_kind"] == "contig":
+            s += (f" {src} is one of the extra sequences given as junction-only references (for example a contig "
+                  "pieced together from reads that didn't match the reference).")
+        elif x["insert_whole"]:
+            s += " This is what a plasmid integrating into the chromosome (a co-integrate) looks like."
+        s += " (Inferred from two new-junction items.)"
+        return (f"{src} inserted in {inside[0].feature.label}" if inside else f"{src} inserted (intergenic)",
+                s + freq)
     if ev.category == "mobile":
         name = ev.extra.get("element", "element")
         elen = ev.extra.get("element_length") or 0
@@ -654,6 +854,12 @@ def _describe(ev: Event, ref: Reference) -> tuple[str, str]:
         return f"Δ{fmt_bp(ev.size)} ({label})", s
     if ev.category == "amplification":
         names = ", ".join(h.feature.label for h in inside[:8])
+        if not ev.assigned:
+            s = (f"Reads join {ev.seq_id}:{ev.end:,} back to {ev.start:,}, so the {fmt_bp(ev.size)} between them "
+                 f"appears to be duplicated head-to-tail (two copies in a row)"
+                 + (f", including {names}" if names else "") + "." + _coverage_clause(ev.extra.get("coverage_ratio"))
+                 + " (Inferred from a new-junction item.)" + freq)
+            return f"Tandem duplication {fmt_bp(ev.size)}" + (f" ({len(inside)} genes)" if inside else ""), s
         return (f"Amplification ×{ev.extra.get('copies')} ({len(inside)} genes)",
                 f"A {fmt_bp(ev.size)} region at {where} is present in {ev.extra.get('copies')} copies"
                 + (f", including {names}" if names else "") + "." + freq)
@@ -661,7 +867,8 @@ def _describe(ev: Event, ref: Reference) -> tuple[str, str]:
         return (f"Inversion {fmt_bp(ev.size)}",
                 f"A {fmt_bp(ev.size)} segment at {where} is inverted"
                 + (f", disrupting {', '.join(h.feature.label for h in inside if h.relation == 'partial')}" if any(
-                    h.relation == "partial" for h in inside) else "") + "." + freq)
+                    h.relation == "partial" for h in inside) else "") + "."
+                + ("" if ev.assigned else " (Inferred from two new-junction items, one at each end.)") + freq)
     if ev.category == "conversion":
         return (f"Gene conversion {fmt_bp(ev.size)}",
                 f"{fmt_bp(ev.size)} at {where} was replaced by a copy of {ev.items[0].get('region')}." + freq)
@@ -692,16 +899,31 @@ def _describe(ev: Event, ref: Reference) -> tuple[str, str]:
              f"{what} at {where}, in a region with no annotated genes.") + repeat + freq)
 
 
+def _coverage_clause(ratio: float | None) -> str:
+    if ratio is None:
+        return " Read coverage wasn't checked (breseq's coverage table isn't in this folder)."
+    if ratio >= 1.5:
+        return f" Read coverage across it is {ratio:.1f}× the average, which supports a duplication."
+    if ratio >= 1.15:
+        return (f" Read coverage across it is {ratio:.1f}× the average: a duplication in part of the "
+                "population, or a weak signal.")
+    return (f" Read coverage across it isn't raised ({ratio:.1f}× the average), so treat this with caution: "
+            "it may be a different rearrangement.")
+
+
 # ---------------------------------------------------------------- top level
-def build_events(gd: GenomeDiff, ref: Reference, include_rejected: bool = False) -> tuple[list[Event], list[Event]]:
-    """(mutation events, unassigned-evidence events), each sorted by position."""
+def build_events(gd: GenomeDiff, ref: Reference, include_rejected: bool = False,
+                 coverage: Callable[[str, int, int], float | None] | None = None,
+                 junction_only: frozenset[str] = frozenset()) -> tuple[list[Event], list[Event]]:
+    """(mutation events, unassigned-evidence events), each sorted by position.
+    coverage / junction_only: see interpret_junctions."""
     order = {s: i for i, s in enumerate(gd.seq_ids())}
     muts = [build_mutation_event(m, ref) for m in gd.mutations()]
     un = gd.unassigned_evidence()
     jcs = [e for e in un if e.type == "JC" and "ignore" not in e.attrs
            and (include_rejected or not e.rejected)]
     mcs = [e for e in un if e.type == "MC" and (include_rejected or not e.rejected)]
-    other = interpret_junctions(jcs, ref)
+    other = interpret_junctions(jcs, ref, coverage=coverage, junction_only=junction_only)
     # missing-coverage regions inside a junction-inferred deletion support it
     for mc in mcs:
         host = next((e for e in other if e.category == "deletion" and ref.resolve(e.seq_id) == ref.resolve(mc.seq_id)

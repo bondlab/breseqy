@@ -16,6 +16,10 @@ Problems found and fixed:
   * A source feature that doesn't cover the whole sequence: set to 1..length
   * CDS whose length isn't a multiple of 3 (breseq warns its translations of mutations in
     them may be wrong): marked /pseudo, as breseq itself recommends
+  * Qualifiers pasted inside the value of a qualifier that takes none, e.g.
+    /ribosomal_slippage="/transl_table=11 /product=""peptide chain release factor 2" or
+    /pseudo="/standard_name=""gene" (left by some editors): split back into separate lines
+  * CDS without /transl_table when a genetic code other than 11 was chosen: given that code
   * Sequence names (LOCUS names, FASTA headers) with characters other than letters, digits,
     _ . - (e.g. NCBI's "gi|49175990|ref|NC_000913.2|"), or the same name used twice, in one
     file or across reference files: replaced with a clean, unique name
@@ -27,6 +31,7 @@ The fixed file is saved next to the original as NAME_breseqy.EXT; the original i
 from __future__ import annotations
 
 import re
+import textwrap
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -37,6 +42,11 @@ LOCUS_GOOD_RE = re.compile(r"^LOCUS\s+(\S+)\s+(\d+)\s+bp\b(.*)$")
 LOCUS_GLUED_RE = re.compile(r"^LOCUS\s+(\S*?)(\d+)\s+bp\b(.*)$")
 LOCUS_NAME_RE = re.compile(r"^LOCUS\s+(\S+)(.*)$")
 ALLOWED_BASES = set("ACGTN")
+# INSDC qualifiers that never take a value
+VALUELESS_QUALS = {"pseudo", "ribosomal_slippage", "trans_splicing", "environmental_sample", "focus",
+                   "germline", "macronuclear", "proviral", "rearranged", "transgenic", "circular_RNA",
+                   "partial"}
+INNER_QUAL_RE = re.compile(r'/(\w+)(?:=("[^"]*"|[^\s"]+))?')
 SUFFIX = "_breseqy"
 NAME_BAD_RE = re.compile(r"[^A-Za-z0-9_.\-]+")
 
@@ -63,6 +73,7 @@ def _unique(name: str, taken: set[str]) -> str:
 @dataclass
 class Problem:
     kind: str        # line_endings | bom | locus | name | duplicate_tag | source | frame | bases | empty | format
+                     # | genetic_code | swallowed
     record: str      # LOCUS name ('' for whole-file problems)
     message: str
 
@@ -78,6 +89,7 @@ class _Feature:
     last_line: int = 0
     loc_lines: list[int] = field(default_factory=list)
     quals: set[str] = field(default_factory=set)
+    qual_lines: list[list] = field(default_factory=list)   # [name, first line, last line]
 
     def nt_length(self) -> int | None:
         """Total length of the location's ranges (joins added up); None if it isn't ranges."""
@@ -94,6 +106,17 @@ class _Record:
     origin_lines: list[int] = field(default_factory=list)
     seq_len: int = 0
     bad_bases: dict[str, int] = field(default_factory=dict)
+    swallowed: list["_Swallowed"] = field(default_factory=list)
+
+
+@dataclass
+class _Swallowed:
+    """A valueless qualifier whose value is other qualifiers: /pseudo="/standard_name=""gene"."""
+    feature: _Feature
+    first: int                       # line range of the broken qualifier
+    last: int
+    outer: str                       # pseudo, ribosomal_slippage, ...
+    inner: list[tuple[str, str]]     # (name, raw value or '') of the qualifiers inside
 
 
 @dataclass
@@ -118,6 +141,7 @@ class GenBankCheck:
     kind: str = "genbank"                     # genbank | fasta
     _fasta: list[_FastaRecord] = field(default_factory=list)
     names: list[str] = field(default_factory=list)   # sequence names after fixing
+    genetic_code: int = 11                    # added as /transl_table to CDS that have none
 
     @property
     def ok(self) -> bool:
@@ -141,17 +165,24 @@ class GenBankCheck:
         lines = self._text.split("\n")
         if self.kind == "fasta":
             return _write_fasta(lines, self._fasta, dest)
-        inserts: list[tuple[int, str]] = []
+        edits: list[tuple[int, int, list[str]]] = []     # replace lines[a:b] with new lines
         for rec in self._records:
             _fix_locus(lines, rec)
             _fix_duplicate_tags(lines, rec)
             _fix_source(lines, rec)
-            inserts += [(f.last_line + 1, " " * 21 + "/pseudo") for f in _bad_frames(rec)]
+            for sw in rec.swallowed:
+                new = [" " * 21 + "/" + sw.outer]
+                for name, value in sw.inner:
+                    new += _qualifier_lines(name, value)
+                edits.append((sw.first, sw.last + 1, new))
+            edits += [(f.last_line + 1, f.last_line + 1, [" " * 21 + "/pseudo"]) for f in _bad_frames(rec)]
+            edits += [(f.last_line + 1, f.last_line + 1, [" " * 21 + f"/transl_table={self.genetic_code}"])
+                      for f in _untagged_cds(rec, self.genetic_code)]
             if rec.bad_bases:
                 for i in rec.origin_lines:
                     lines[i] = _clean_origin_line(lines[i])
-        for at, line in sorted(inserts, reverse=True):     # bottom up, so earlier indexes stay valid
-            lines.insert(at, line)
+        for a, b, new in sorted(edits, key=lambda e: e[:2], reverse=True):   # bottom up: indexes stay valid
+            lines[a:b] = new
         text = "\n".join(lines)
         if not text.endswith("\n"):
             text += "\n"
@@ -175,13 +206,14 @@ def _read_text(p: Path) -> tuple[str, list[Problem], bool, bool]:
     return text, problems, bom, crlf
 
 
-def check_reference(path: str | Path, taken: set[str] | None = None) -> GenBankCheck | None:
+def check_reference(path: str | Path, taken: set[str] | None = None,
+                    genetic_code: int = 11) -> GenBankCheck | None:
     """check_genbank or check_fasta by content; None for other formats (GFF3, unreadable)."""
     p = Path(path)
     with open(p, "rb") as fh:
         head = fh.read(400).lstrip(BOM).lstrip()
     if head.startswith(b"LOCUS"):
-        return check_genbank(p, taken)
+        return check_genbank(p, taken, genetic_code)
     if head.startswith(b">"):
         return check_fasta(p, taken)
     return None
@@ -199,9 +231,11 @@ def _check_name(rec_name: str, record: str, taken: set[str], what: str) -> tuple
     return final, [Problem("name", record, f"{record or rec_name}: {why}; it will be renamed “{final}”.")]
 
 
-def check_genbank(path: str | Path, taken: set[str] | None = None) -> GenBankCheck:
+def check_genbank(path: str | Path, taken: set[str] | None = None, genetic_code: int = 11) -> GenBankCheck:
     """Read a GenBank file and list its problems. Never raises for bad content.
-    taken: sequence names already used by other reference files (updated with this file's names)."""
+    taken: sequence names already used by other reference files (updated with this file's names).
+    genetic_code: the code chosen in Advanced › Reference; CDS without /transl_table get it
+    when it isn't 11 (breseq reads those genes with code 11)."""
     p = Path(path)
     taken = set() if taken is None else taken
     text, problems, bom, crlf = _read_text(p)
@@ -213,7 +247,10 @@ def check_genbank(path: str | Path, taken: set[str] | None = None) -> GenBankChe
         problems += probs
         problems += _check_duplicate_tags(rec)
         problems += _check_source(rec)
+        rec.swallowed = _find_swallowed(lines, rec)
+        problems += _check_swallowed(rec)
         problems += _check_frames(rec)
+        problems += _check_genetic_code(rec, genetic_code)
         if rec.bad_bases:
             letters = ", ".join(f"{b}×{n:,}" for b, n in sorted(rec.bad_bases.items(), key=lambda x: -x[1])[:6])
             problems.append(Problem("bases", rec.name,
@@ -221,7 +258,7 @@ def check_genbank(path: str | Path, taken: set[str] | None = None) -> GenBankChe
                                     f"letter{'s' if sum(rec.bad_bases.values()) != 1 else ''} "
                                     f"other than A, C, G, T or N ({letters}). They'll be replaced with N."))
     return GenBankCheck(p, problems, text, records, bom, crlf,
-                        names=[r.new_name or r.name for r in records])
+                        names=[r.new_name or r.name for r in records], genetic_code=genetic_code)
 
 
 def check_fasta(path: str | Path, taken: set[str] | None = None) -> GenBankCheck:
@@ -317,12 +354,15 @@ def _parse(lines: list[str]) -> list[_Record]:
             if q:
                 in_location = False
                 feat.quals.add(q.group(1))
+                feat.qual_lines.append([q.group(1), i, i])
                 if q.group(1) == "locus_tag" and feat.tag is None and q.group(2):
                     feat.tag = q.group(2).strip().strip('"')
                     feat.tag_line = i
             elif in_location and line.startswith(" " * 21):
                 feat.location += line.strip()
                 feat.loc_lines.append(i)
+            elif feat.qual_lines:
+                feat.qual_lines[-1][2] = i      # continuation of the qualifier's value
         elif section == "origin":
             rec.origin_lines.append(i)
             for ch in line:
@@ -460,6 +500,81 @@ def _check_frames(rec: _Record) -> list[Problem]:
                     f"{rec.name}: {len(bad)} CDS {'have lengths that aren’t' if len(bad) != 1 else 'has a length that isn’t'} "
                     f"a multiple of 3 ({names}), so breseq can't translate mutations in "
                     f"{'them' if len(bad) != 1 else 'it'} reliably. They'll be marked /pseudo, as breseq recommends.")]
+
+
+def split_swallowed(inner: str) -> list[tuple[str, str]] | None:
+    """'/transl_table=11 /product="peptide chain release factor 2' (an unquoted qualifier value,
+    last closing quote lost) -> [('transl_table', '11'), ('product', '"peptide chain release factor 2"')];
+    None unless the whole value is qualifiers."""
+    inner = inner.strip()
+    if not inner.startswith("/"):
+        return None
+    if inner.count('"') % 2:
+        inner += '"'
+    if not re.fullmatch(r'(?:' + INNER_QUAL_RE.pattern + r'\s*)+', inner):
+        return None
+    return [(m.group(1), m.group(2) or "") for m in INNER_QUAL_RE.finditer(inner)]
+
+
+def _find_swallowed(lines: list[str], rec: _Record) -> list[_Swallowed]:
+    """Valueless qualifiers whose quoted value is nothing but other qualifiers. The editor that
+    made them doubled the inner quotes and lost the last closing one:
+    /pseudo="/standard_name=""gene"  ->  /pseudo  +  /standard_name="gene"."""
+    out = []
+    for f in rec.features:
+        for name, a, b in f.qual_lines:
+            if name not in VALUELESS_QUALS:
+                continue
+            text = " ".join(lines[i].strip() for i in range(a, b + 1))
+            value = text.split("=", 1)[1].strip() if "=" in text else ""
+            if not (len(value) > 2 and value.startswith('"/') and value.endswith('"')):
+                continue
+            quals = split_swallowed(value[1:-1].replace('""', '"'))
+            if not quals:
+                continue
+            out.append(_Swallowed(f, a, b, name, quals))
+            f.quals.update(q for q, _ in quals)     # so later checks see e.g. prfB's own /transl_table
+    return out
+
+
+def _check_swallowed(rec: _Record) -> list[Problem]:
+    if not rec.swallowed:
+        return []
+    cds_first = sorted(rec.swallowed, key=lambda sw: sw.feature.key != "CDS")
+    ex = "; ".join(f"{sw.feature.tag or f'at {sw.feature.span[0]:,}'} ({sw.feature.key}): /{sw.outer} holds "
+                   + ", ".join("/" + q for q, _ in sw.inner) for sw in cds_first[:3])
+    n = len(rec.swallowed)
+    return [Problem("swallowed", rec.name,
+                    f"{rec.name}: {n:,} feature{'s have' if n != 1 else ' has'} qualifiers stuck inside "
+                    f"another qualifier's value ({ex}{' …' if n > 3 else ''}), so breseq and breseqy can't "
+                    f"read them (a gene can lose its product name or genetic code). They'll be split back "
+                    "into separate qualifiers.")]
+
+
+def _qualifier_lines(name: str, value: str) -> list[str]:
+    """/name=value as GenBank feature-table lines (21-space indent, at most 79 characters)."""
+    text = f"/{name}" + (f"={value}" if value else "")
+    return [" " * 21 + part for part in
+            textwrap.wrap(text, 58, break_long_words=True, break_on_hyphens=False)] or [" " * 21 + text]
+
+
+def _untagged_cds(rec: _Record, genetic_code: int) -> list[_Feature]:
+    """CDS with no /transl_table, when the chosen code differs from breseq's default (11)."""
+    if genetic_code == 11:
+        return []
+    return [f for f in rec.features if f.key == "CDS" and "transl_table" not in f.quals]
+
+
+def _check_genetic_code(rec: _Record, genetic_code: int) -> list[Problem]:
+    todo = _untagged_cds(rec, genetic_code)
+    if not todo:
+        return []
+    n = len(todo)
+    return [Problem("genetic_code", rec.name,
+                    f"{rec.name}: {n:,} CDS {'don’t' if n != 1 else 'doesn’t'} name a genetic code, so breseq "
+                    f"would read {'them' if n != 1 else 'it'} with code 11. "
+                    f"{'They' if n != 1 else 'It'}'ll get /transl_table={genetic_code}, the code chosen in "
+                    "Advanced › Reference.")]
 
 
 # ------------------------------------------------------------------------- fix

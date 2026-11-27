@@ -32,7 +32,7 @@ from breseqy.app.compare_tab import CompareTab
 from breseqy.app.queue_tab import QueueTab
 from breseqy.report.interpro import check_connection
 from breseqy.report.qc import run_qc
-from breseqy.report.reference import find_run_reference
+from breseqy.report.reference import find_run_reference, table_number
 
 REF_FILTER = "Reference genomes (*.gbk *.gb *.gbff *.genbank *.gff *.gff3 *.fasta *.fa *.fna);;All files (*)"
 READS_FILTER = "Sequencing reads (*.fastq *.fq *.fastq.gz *.fq.gz *.sam);;All files (*)"
@@ -251,6 +251,11 @@ class MainWindow(QMainWindow):
         self.compare_tab = CompareTab(self)
         self.tabs.addTab(self.queue_tab, "Queue")
         self.tabs.addTab(self.compare_tab, "Compare")
+        from breseqy.app.newgenome_tab import NewGenomeTab
+        self.newgenome_tab = NewGenomeTab(self)
+        self.tabs.addTab(self.newgenome_tab, "New genome")
+        self.tabs.setTabToolTip(self.tabs.count() - 1, "Make a GenBank file of the sequenced strain from a "
+                                                       "finished run, and check it")
         split.addWidget(self.tabs)
         split.addWidget(bottom)
         split.setStretchFactor(0, 4)
@@ -394,6 +399,11 @@ class MainWindow(QMainWindow):
         h.addAction(a)
         a = QAction("Test breseqy Installation…", self)
         a.triggered.connect(self._selftest)
+        h.addAction(a)
+        a = QAction("Save Diagnostics…", self)
+        a.setToolTip("Make a zip of the last run's log, settings and versions to send to whoever helps you "
+                      "(never reads, the genome or email addresses).")
+        a.triggered.connect(self._save_diagnostics)
         h.addAction(a)
         a = QAction("Licenses", self)
         a.triggered.connect(self._open_licenses)
@@ -708,6 +718,12 @@ class MainWindow(QMainWindow):
                                      "\n\n".join(b.message for b in bad) + "\n\nbreseq would fail on this "
                                      "file, usually hours into the run, so it wasn't started.")
                 return
+            self.check_reads_match_reference(state["cfg"], reference_ok)
+
+        def reference_ok(ok):
+            if not ok:
+                self._domain_check_cancelled()
+                return
             self.check_domains(go)
 
         def reads_local(ok):
@@ -738,10 +754,11 @@ class MainWindow(QMainWindow):
         and saved settings use them too.
         """
         taken: set[str] = set()
+        code = table_number(self._options().get("genetic_code"))
         for lst in self._reference_lists():
             for path in list(lst.paths()):
                 try:
-                    check = check_reference(path, taken)
+                    check = check_reference(path, taken, code)
                 except OSError:
                     continue      # preflight reports unreadable files
                 if check is None or check.ok:
@@ -750,15 +767,20 @@ class MainWindow(QMainWindow):
                 earlier = None
                 try:
                     if (dest != Path(path) and dest.exists() and dest.stat().st_mtime >= Path(path).stat().st_mtime
-                            and check_reference(dest, set()).ok):
+                            and check_reference(dest, set(), code).ok):
                         earlier = dest
                 except OSError:
                     earlier = None
                 box = QMessageBox(self)
                 box.setIcon(QMessageBox.Warning)
                 box.setWindowTitle("Problems in the reference file")
-                box.setText(f"breseqy found problems in {Path(path).name} that can make breseq fail or "
-                            "mix up genes:")
+                if all(p.kind == "genetic_code" for p in check.problems):
+                    box.setIcon(QMessageBox.Question)
+                    box.setText(f"You chose genetic code {code} (Advanced › Reference), but genes in "
+                                f"{Path(path).name} don't say which code they use:")
+                else:
+                    box.setText(f"breseqy found problems in {Path(path).name} that can make breseq fail or "
+                                "mix up genes:")
                 more = (f"\n\nYou fixed this file before: {dest.name} is next to it and has no problems. "
                         "Use that copy (recommended), or make a new one." if earlier else
                         f"\n\nbreseqy can fix these and save a copy as {dest.name} next to the original (the "
@@ -896,12 +918,47 @@ class MainWindow(QMainWindow):
 
         self._reads_thread = run_in_thread(self, lambda p: verify_reads(paths, p), done, failed, prog)
 
+    def check_reads_match_reference(self, cfg: RunConfig, then) -> None:
+        """Sample ~20,000 reads and see how much of their DNA is in the reference (about a second);
+        before a long run, warn if it's low. Calls then(True) to carry on, then(False) if cancelled."""
+        from breseqy.engine.refmatch import check_reference_match, mapping_references
+        refs = mapping_references(cfg)
+        self.stage.setText("Checking that the reads match the reference…")
+        self.progress.setRange(0, 0)
+
+        def done(m):
+            self.progress.setRange(0, 1)
+            self.progress.setValue(0)
+            self._refmatch_msg = m.summary()
+            self._append(m.summary())
+            if not m.suspicious:
+                then(True)
+                return
+            box = QMessageBox(QMessageBox.Warning, "Is this the right reference?", m.warning(), parent=self)
+            box.setInformativeText("Check the reference and read files, or run anyway.")
+            run = box.addButton("Run Anyway", QMessageBox.AcceptRole)
+            cancel = box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(cancel)
+            box.exec()
+            ok = box.clickedButton() is run
+            self._append("Running anyway despite the low match." if ok else "Not started: reads don't match the reference.")
+            then(ok)
+
+        def failed(tb):
+            self._append("Reference check crashed (continuing): " + tb.strip().splitlines()[-1])
+            then(True)
+
+        self._refmatch_thread = run_in_thread(self, lambda p: check_reference_match(cfg.reads, refs), done, failed)
+
     def _domain_check_cancelled(self) -> None:
         self.stage.setText("Ready.")
         self.run_btn.setEnabled(self.engine is not None and not (self.run and self.run.is_running()))
 
     def _launch(self, cfg: RunConfig, pf) -> None:
         self.log.clear()
+        if getattr(self, "_refmatch_msg", ""):
+            self._append(self._refmatch_msg)
+            self._refmatch_msg = ""
         if self.interpro_settings().online and getattr(self, "_domain_msg", ""):
             self._append(self._domain_msg)
         for r in pf.references:
@@ -953,7 +1010,51 @@ class MainWindow(QMainWindow):
         elif status == "cancelled":
             self.stage.setText("Cancelled. Running again in the same folder resumes where it stopped.")
         elif status != "ok":
-            self.stage.setText(f"breseq stopped with an error (code {code}). See the log below.")
+            self._explain_failure(self.run.explanation)
+
+    def _explain_failure(self, why) -> None:
+        """Say why breseq stopped: status line, and a dialog that doesn't block anything else."""
+        if why is None:
+            self.stage.setText("breseq stopped with an error. See the log below.")
+            return
+        self.stage.setText(f"breseq stopped: {why.short}. See the log below.")
+        box = QMessageBox(QMessageBox.Warning, "breseq stopped", why.cause, QMessageBox.Close, self)
+        info = f"What to do: {why.fix}"
+        if why.known:
+            box.setDetailedText(f"From the log:\n{why.evidence}")
+        else:
+            info += f"\n\nLast lines of the log:\n{why.evidence}"
+        box.setInformativeText(info)
+        diag = box.addButton("Save Diagnostics…", QMessageBox.ActionRole)
+        diag.clicked.connect(self._save_diagnostics)
+        box.setModal(False)
+        box.show()
+        self._fail_box = box
+
+    def _diagnostics_run_dir(self) -> Path | None:
+        """The results folder of the run just made or opened, else the one in the form."""
+        for cand in (self.results_dir, self.run.config.output_dir if self.run else None, self.output.path()):
+            if cand and ((Path(cand) / "breseqy_run.json").exists() or (Path(cand) / "output").is_dir()):
+                return Path(cand)
+        return None
+
+    def _save_diagnostics(self) -> None:
+        from breseqy.engine.diagnostics import make_diagnostics, reveal
+        run_dir = self._diagnostics_run_dir()
+        if run_dir is None:
+            d = QFileDialog.getExistingDirectory(self, "Choose the results folder of the run to describe",
+                                                 self.prefs.value("results_dir", str(Path.home())))
+            run_dir = Path(d) if d else None
+        prefs = {k: self.prefs.value(k) for k in self.prefs.allKeys()}
+        desktop = Path.home() / "Desktop"
+        try:
+            path = make_diagnostics(desktop if desktop.is_dir() else Path.home(), run_dir, prefs,
+                                    getattr(self.engine, "versions", None), str(getattr(self.engine, "root", "")))
+        except OSError as exc:
+            QMessageBox.warning(self, "Couldn't save diagnostics", str(exc))
+            return
+        self._append(f"Saved diagnostics: {path} (no reads, genome or email addresses inside).")
+        reveal(path)
 
     def _report_qc(self, out: Path) -> None:
         qc = run_qc(out / "output" / "summary.json")
@@ -1015,11 +1116,13 @@ class MainWindow(QMainWindow):
         ask_interpro_once(self, self.prefs)
         self._report_thread = start_report(self, run_dir, reference, progress, self._report_done, self._report_failed,
                                            save_unmapped=self.save_unmapped.isChecked(),
+                                           genetic_code=table_number(self._options().get("genetic_code")),
                                            interpro=load_interpro(self.prefs))
 
     def _report_done(self, res) -> None:
         self.progress.setRange(0, 1)
         self.progress.setValue(1)
+        self.prefs.setValue("last_report_run", str(Path(res.out_dir).parent))   # New genome starts from it
         self.report_html = res.html
         self.open_btn.setEnabled(True)
         for n in res.notes:

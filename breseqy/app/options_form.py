@@ -24,7 +24,7 @@ class OptionField(QWidget):
         self.opt = opt
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        tip = f"{opt.help}\n\nbreseq flag: {opt.flag}"
+        tip = f"{opt.help}\n\n" + (f"breseq flag: {opt.flag}" if opt.flag else "breseqy setting (not passed to breseq)")
         self.setToolTip(tip)
         t = opt.type
         if t == "bool":
