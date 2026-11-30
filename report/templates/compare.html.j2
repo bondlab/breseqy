@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sample comparison · breseqy</title>
+<style>
+  :root { --bg:#f4f5f7; --panel:#fff; --ink:#1d1f23; --muted:#646b75; --line:#dfe2e7; --accent:#3b6fb6; --chip:#eef1f5; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#16181c; --panel:#1f2228; --ink:#e8eaed; --muted:#a0a7b1; --line:#343842; --accent:#7ea6e0; --chip:#2a2e36; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font:15px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  header.top { background:var(--panel); border-bottom:1px solid var(--line); padding:22px 32px 18px; }
+  header.top h1 { margin:0 0 4px; font-size:24px; }
+  .meta, .muted { color:var(--muted); font-size:13px; }
+  main { max-width:1200px; margin:0 auto; padding:18px 16px 60px; }
+  section { margin-top:26px; }
+  h2 { font-size:18px; margin:0 0 6px; }
+  a { color:var(--accent); }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .notes { border-left:4px solid #d68910; }
+  .wrap { overflow:auto; max-height:640px; background:var(--panel); border:1px solid var(--line); border-radius:10px; }
+  table { border-collapse:collapse; font-size:13px; width:100%; }
+  th, td { padding:5px 8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+  thead th { position:sticky; top:0; background:var(--panel); color:var(--muted); font-weight:600; z-index:1; }
+  th.s { writing-mode:vertical-rl; transform:rotate(180deg); white-space:nowrap; text-align:left; min-width:34px; }
+  td.c { text-align:center; min-width:34px; font-variant-numeric:tabular-nums; font-size:12px; }
+  td.c.on { color:#fff; font-weight:600; }
+  td.c a { color:inherit; text-decoration:none; display:block; }
+  .tier { display:inline-block; min-width:20px; text-align:center; border-radius:6px; color:#fff; font-size:12px;
+          font-weight:700; padding:0 5px; }
+  .t1 { background:#c0392b; } .t2 { background:#d68910; } .t3 { background:#7f8c8d; } .t4 { background:#a9a9a9; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:5px; }
+  .controls { display:flex; gap:16px; flex-wrap:wrap; align-items:center; margin:8px 0; font-size:14px; }
+  tr.hidden { display:none; }
+  .hits { font-size:12.5px; }
+  .hits div { margin:1px 0; }
+  .samples { display:flex; flex-wrap:wrap; gap:10px; }
+  .samples .panel { padding:8px 12px; font-size:13.5px; }
+  footer { color:var(--muted); font-size:12.5px; margin-top:40px; }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Comparison of {{ samples|length }} samples</h1>
+  <div class="meta">{{ rows|length }} distinct changes · {{ parallel|length }} gene{{ "" if parallel|length == 1 else "s" }} changed in more than one sample
+    · {{ n_all }} change{{ "" if n_all == 1 else "s" }} found in every sample
+    · <a href="comparison.tsv">matrix (TSV for Excel)</a>
+    {% if gdtools_html %}· <a href="{{ gdtools_html }}">breseq's gdtools COMPARE table</a>{% endif %}</div>
+</header>
+<main>
+{% if notes %}<section class="panel notes"><strong>Notes</strong><ul>{% for n in notes %}<li>{{ n }}</li>{% endfor %}</ul></section>{% endif %}
+
+<section>
+  <h2>Samples</h2>
+  <div class="samples">
+  {% for s in samples %}
+    <div class="panel"><strong>{% if links[s.name] %}<a href="{{ links[s.name] }}">{{ s.name }}</a>{% else %}{{ s.name }}{% endif %}</strong><br>
+      <span class="muted">{{ s.events|selectattr("assigned")|list|length }} mutations</span></div>
+  {% endfor %}
+  </div>
+</section>
+
+<section>
+  <h2>Genes changed in more than one sample</h2>
+  <p class="muted" style="margin-top:0">The same gene hit independently in several samples (even by different changes)
+  often points to selection on that gene. Changes found in <em>every</em> sample are more likely to have been in the
+  starting strain.</p>
+  {% if parallel %}
+  <div class="wrap"><table>
+    <thead><tr><th>Gene</th><th>Product</th><th>Samples</th><th>Changes in each sample</th></tr></thead>
+    <tbody>
+    {% for g in parallel %}
+    <tr>
+      <td><strong>{{ g.label }}</strong></td>
+      <td>{{ g.product }}</td>
+      <td>{{ g.n }} of {{ samples|length }}</td>
+      <td class="hits">
+        {% for s in samples %}{% if s.name in g.hits %}
+          <div><strong>{{ s.name }}:</strong>
+          {% for e in g.hits[s.name] %}{% if links[s.name] %}<a href="{{ links[s.name] }}#card-{{ e.key }}">{{ e.title }}</a>{% else %}{{ e.title }}{% endif %}{% if e.frequency < 0.999 %} ({{ "%.0f%%"|format(e.frequency * 100) }}){% endif %}{{ "; " if not loop.last }}{% endfor %}</div>
+        {% endif %}{% endfor %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}<p class="panel">No gene is changed in more than one sample.</p>{% endif %}
+</section>
+
+<section>
+  <h2>All changes × samples</h2>
+  <div class="controls">
+    <label><input type="checkbox" id="hideAll"> hide changes found in every sample</label>
+    <label><input type="checkbox" id="hide4" checked> hide possible sequencing errors (group 4)</label>
+    <label><input type="checkbox" id="onlyShared"> only changes in 2+ samples</label>
+    <span id="count" class="muted"></span>
+  </div>
+  <div class="wrap"><table id="m">
+    <thead><tr><th>Group</th><th>Position</th><th>Change</th><th>Effect</th>
+      {% for s in samples %}<th class="s">{{ s.name }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for r in rows %}{% set e = r.rep %}
+    <tr data-n="{{ r.n }}" data-tier="{{ e.extra.tier if e.assigned else 0 }}">
+      <td>{% if e.assigned %}<span class="tier t{{ e.extra.tier }}" title="{{ tiers[e.extra.tier] }}">{{ e.extra.tier }}</span>{% else %}<span class="muted" title="inferred from junction evidence">inferred</span>{% endif %}</td>
+      <td style="white-space:nowrap">{{ e.seq_id }}:{{ e.start|commas }}</td>
+      <td><span class="dot" style="background:{{ category_colors[e.category] }}"></span>{{ e.change }}</td>
+      <td>{{ e.title }}</td>
+      {% for s in samples %}{% set ce = r.cells.get(s.name) %}
+        {% if ce %}<td class="c on" style="background:rgba(59,111,182,{{ 0.35 + 0.65 * ce.frequency }})" title="{{ s.name }}: {{ '%.0f%%'|format(ce.frequency * 100) }}">{% if links[s.name] %}<a href="{{ links[s.name] }}#card-{{ ce.key }}">{{ "%.0f"|format(ce.frequency * 100) }}</a>{% else %}{{ "%.0f"|format(ce.frequency * 100) }}{% endif %}</td>
+        {% else %}<td class="c"></td>{% endif %}
+      {% endfor %}
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="muted">Numbers are the % of reads with the change (100 for clonal samples). Click a cell to open that
+  sample's card.</p>
+</section>
+
+<footer>Made with breseqy {{ version }} on {{ created }}. Mutations predicted by breseq (Deatherage &amp; Barrick 2014,
+<i>Methods Mol. Biol.</i> 1151:165–188).</footer>
+</main>
+<script>
+(function () {
+  const rows = Array.from(document.querySelectorAll('#m tbody tr'));
+  const total = {{ samples|length }};
+  const a = document.getElementById('hideAll'), f = document.getElementById('hide4'), s = document.getElementById('onlyShared');
+  function apply() {
+    let shown = 0;
+    rows.forEach(r => {
+      const n = +r.dataset.n, t = +r.dataset.tier;
+      const hide = (a.checked && n === total) || (f.checked && t === 4) || (s.checked && n < 2);
+      r.classList.toggle('hidden', hide);
+      if (!hide) shown++;
+    });
+    document.getElementById('count').textContent = `showing ${shown} of ${rows.length}`;
+  }
+  [a, f, s].forEach(x => x.addEventListener('change', apply));
+  apply();
+})();
+</script>
+</body>
+</html>

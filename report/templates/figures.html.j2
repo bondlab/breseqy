@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ sample }} · {{ page.title }} · breseqy</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --ink: #1d1f23; --muted: #646b75; --line: #dfe2e7;
+    --accent: #3b6fb6; --paper: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #16181c; --panel: #1f2228; --ink: #e8eaed; --muted: #a0a7b1; --line: #343842;
+            --accent: #7ea6e0; --paper: #ffffff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  header.top { background: var(--panel); border-bottom: 1px solid var(--line); padding: 22px 32px 18px; }
+  header.top h1 { margin: 0 0 4px; font-size: 24px; }
+  header.top .meta { color: var(--muted); font-size: 13px; }
+  header.top .links a { margin-right: 14px; }
+  nav.tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  nav.tabs a { text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 4px 13px;
+               font-size: 14px; color: var(--ink); background: var(--bg); }
+  nav.tabs a .n { color: var(--muted); }
+  nav.tabs a.cur { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  nav.tabs a.cur .n { color: #fff; opacity: .85; }
+  .empty { background: var(--panel); border: 1px dashed var(--line); border-radius: 10px; padding: 18px; }
+  main { max-width: 1200px; margin: 0 auto; padding: 18px 16px 60px; }
+  a { color: var(--accent); }
+  h2 { font-size: 18px; margin: 30px 0 6px; }
+  .tier { display: inline-block; min-width: 20px; text-align: center; border-radius: 6px; color: #fff;
+          font-size: 12px; font-weight: 700; padding: 0 5px; }
+  .tier.t1 { background: #c0392b; } .tier.t2 { background: #d68910; }
+  .tier.t3 { background: #7f8c8d; } .tier.t4 { background: #a9a9a9; }
+  .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 18px; align-items: start;
+         background: var(--panel); border: 1px solid var(--line); border-left-width: 6px; border-radius: 10px;
+         padding: 14px 16px; margin: 12px 0; }
+  .row h3 { margin: 0; font-size: 16.5px; }
+  .row .sub { color: var(--muted); font-size: 13px; margin: 3px 0 8px; }
+  .row .sentence { margin: 0 0 8px; }
+  .row .note { color: var(--muted); font-size: 13px; margin: 0 0 6px; }
+  .row .actions { font-size: 13px; }
+  .row .actions a { margin-right: 12px; }
+  .badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; color: #fff;
+           margin-right: 6px; vertical-align: 1px; }
+  a.thumb { display: block; background: var(--paper); border: 1px solid var(--line); border-radius: 6px;
+            padding: 4px; cursor: zoom-in; }
+  a.thumb img { display: block; width: 100%; height: auto; }
+  a.thumb:hover { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+  .hidden { display: none !important; }
+  .freqbox { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid #7f3c8d;
+             border-radius: 10px; padding: 12px 16px; margin-top: 4px; }
+  .freqbox input[type=range] { width: 220px; vertical-align: middle; }
+  .freqbox input[type=number] { width: 64px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line);
+                                background: var(--panel); color: var(--ink); }
+  .muted { color: var(--muted); }
+  dialog { border: none; border-radius: 10px; padding: 0; max-width: 96vw; max-height: 94vh; background: #fff; }
+  dialog::backdrop { background: rgba(0, 0, 0, .65); }
+  dialog img { display: block; width: 94vw; max-height: 84vh; height: auto; object-fit: contain; margin: 0 auto; }
+  dialog .bar { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+                padding: 8px 12px; font-size: 13px; color: #1d1f23; border-bottom: 1px solid #dfe2e7; }
+  dialog .bar a { color: #3b6fb6; margin-left: 12px; }
+  dialog button { font: inherit; border: 1px solid #dfe2e7; background: #f4f5f7; border-radius: 6px;
+                  padding: 2px 10px; cursor: pointer; }
+  footer { color: var(--muted); font-size: 12.5px; margin-top: 40px; }
+  @media (max-width: 760px) { .row { grid-template-columns: 1fr; } header.top { padding: 16px; } }
+  @media print { .freqbox { display: none; } .row { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>{{ sample }}: {{ page.heading }}</h1>
+  <div class="meta">{{ page.blurb }} Click a figure to enlarge it.</div>
+  <nav class="tabs">
+    {% for pg in pages %}<a href="{{ pg.filename }}"{% if pg.slug == page.slug %} class="cur"{% endif %}>{{ pg.title }} <span class="n">({{ pg.count }})</span></a>{% endfor %}
+  </nav>
+  <div class="meta links" style="margin-top:6px">
+    <a href="report.html">Full breseqy report</a>
+    {% if breseq_index %}<a href="{{ breseq_index }}"><b>Full breseq report</b> (breseq's index.html)</a>{% else %}<span title="This folder has no output/index.html from breseq">Full breseq report: not found in this folder</span>{% endif %}
+    {% if pdf_name %}<a href="{{ pdf_name }}">All figures (PDF)</a>{% endif %}
+    <a href="mutations.tsv">Table (TSV for Excel)</a>
+  </div>
+</header>
+<main>
+
+{% if poly %}
+<div class="freqbox">
+  <label for="freq">Hide mutations found in fewer than</label>
+  <input type="range" id="freq" min="0" max="100" step="1" value="{{ (freq_cutoff * 100)|round|int }}">
+  <input type="number" id="freqnum" min="0" max="100" step="1" value="{{ (freq_cutoff * 100)|round|int }}"> % of reads
+  <span id="freqcount" class="muted"></span>
+</div>
+{% endif %}
+
+{% if not page.sections %}<p class="empty muted">Nothing in this group for this sample.</p>{% endif %}
+{% for sec in page.sections %}
+<section class="sec">
+  <h2>{{ sec.title }}
+      <span class="muted">({{ sec.events|length }})</span></h2>
+  {% if sec.blurb %}<p class="muted" style="margin:0 0 4px">{{ sec.blurb }}</p>{% endif %}
+  {% for e in sec.events %}
+  {% set img = "figures/" ~ e.key ~ (".png" if e.extra.png else ".svg") %}
+  <article class="row" id="fig-{{ e.key }}" data-freq="{{ e.frequency }}" style="border-left-color:{{ category_colors[e.category] }}">
+    <div class="text">
+      <h3>{{ e.title }}</h3>
+      <div class="sub">
+        <span class="badge" style="background:{{ category_colors[e.category] }}">{{ e.category_label }}</span>
+        <span class="badge" style="background:{{ severity_colors[e.severity] }}">{{ e.severity }} impact</span>
+        {{ e.seq_id }}:{{ e.start|commas }}{% if e.end > e.start %}–{{ e.end|commas }}{% endif %}
+        {% if e.change %}· {{ e.change }}{% endif %}
+        {% if e.frequency < 0.999 %} · {{ "%.0f%%"|format(e.frequency * 100) }} of reads{% endif %}
+      </div>
+      {% if e.extra.tier_reason %}<p class="note">{{ e.extra.tier_reason }}</p>{% endif %}
+      <p class="sentence">{{ e.sentence }}</p>
+      {% for n in e.notes %}<p class="note">{{ n }}</p>{% endfor %}
+      <div class="actions">
+        {% if e.extra.evidence_link %}<a href="{{ e.extra.evidence_link }}">breseq evidence (reads)</a>{% endif %}
+        <a href="report.html#card-{{ e.key }}">in full report</a>
+        {% if e.extra.png %}<a href="figures/{{ e.key }}.png" download>PNG</a>{% endif %}
+        <a href="figures/{{ e.key }}.svg" download>SVG</a>
+      </div>
+    </div>
+    <a class="thumb" href="figures/{{ e.key }}.svg" target="_blank" data-title="{{ e.title }}">
+      <img src="{{ img }}" alt="Figure: {{ e.title }}" loading="lazy">
+    </a>
+  </article>
+  {% endfor %}
+</section>
+{% endfor %}
+
+<footer>
+  Made with breseqy {{ version }} on {{ created }} from {{ run_dir }}.<br>
+  Mutations predicted by breseq. If you use these results please cite: Deatherage DE, Barrick JE (2014)
+  Identification of mutations in laboratory-evolved microbes from next-generation sequencing data using breseq.
+  <i>Methods Mol. Biol.</i> 1151:165–188.
+</footer>
+</main>
+
+<dialog id="viewer">
+  <div class="bar"><strong id="vtitle"></strong>
+    <span><a id="vopen" href="#" target="_blank">open in new tab</a> <button id="vclose">Close</button></span></div>
+  <img id="vimg" alt="">
+</dialog>
+
+<script>
+(function () {
+  const dlg = document.getElementById('viewer');
+  if (dlg && dlg.showModal) {
+    document.querySelectorAll('a.thumb').forEach(a => a.addEventListener('click', ev => {
+      ev.preventDefault();
+      document.getElementById('vimg').src = a.getAttribute('href');
+      document.getElementById('vopen').href = a.getAttribute('href');
+      document.getElementById('vtitle').textContent = a.dataset.title;
+      dlg.showModal();
+    }));
+    document.getElementById('vclose').addEventListener('click', () => dlg.close());
+    dlg.addEventListener('click', ev => { if (ev.target === dlg) dlg.close(); });
+  }
+  const freq = document.getElementById('freq'), freqnum = document.getElementById('freqnum');
+  if (!freq) return;
+  const rows = Array.from(document.querySelectorAll('article.row'));
+  function apply() {
+    const c = (parseFloat(freq.value) || 0) / 100;
+    let shown = 0;
+    rows.forEach(r => { const hide = parseFloat(r.dataset.freq) < c - 1e-9; r.classList.toggle('hidden', hide); if (!hide) shown++; });
+    document.querySelectorAll('section.sec').forEach(s => s.classList.toggle('hidden', !s.querySelector('article.row:not(.hidden)')));
+    document.getElementById('freqcount').textContent = `showing ${shown} of ${rows.length}`;
+  }
+  freq.addEventListener('input', () => { freqnum.value = freq.value; apply(); });
+  freqnum.addEventListener('input', () => { freq.value = Math.max(0, Math.min(100, freqnum.value || 0)); apply(); });
+  apply();
+})();
+</script>
+</body>
+</html>
