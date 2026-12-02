@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 )
 
 from breseqy.app.report_worker import run_in_thread
-from breseqy.app.widgets import FolderPicker
+from breseqy.app.widgets import FolderPicker, open_path
 from breseqy.report.reference import find_run_reference
 
 REF_FILTER = "GenBank (*.gbk *.gb *.gbff *.genbank);;All files (*)"
@@ -131,7 +131,7 @@ class CompareTab(QWidget):
                 self.main._append("Note: " + n)
             self.main.stage.setText(f"Comparison ready: {len(res.rows)} changes, {len(res.genes)} genes hit "
                                     "in more than one sample.")
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(res.html)))
+            open_path(str(res.html))
 
         def failed(tb):
             self.go.setEnabled(True)

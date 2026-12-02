@@ -163,3 +163,20 @@ class FolderPicker(QWidget):
         d = QFileDialog.getExistingDirectory(self, self._title, start)
         if d:
             self.edit.setText(d)
+
+
+def open_path(path) -> bool:
+    """Open a file or folder the way Finder would. macOS's own `open` runs in its own process, so a problem with
+    the browser can't take breseqy down (Qt's openUrl crashed on some Macs); Qt is the fallback."""
+    import subprocess
+    import sys
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QDesktopServices
+    path = str(path)
+    if sys.platform == "darwin":
+        try:
+            subprocess.Popen(["/usr/bin/open", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        except OSError:
+            pass
+    return QDesktopServices.openUrl(QUrl.fromLocalFile(path))

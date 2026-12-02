@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from breseqy.app.report_worker import run_in_thread, start_report
-from breseqy.app.widgets import FolderPicker, is_dark
+from breseqy.app.widgets import FolderPicker, is_dark, open_path
 from breseqy.engine.inputs import list_mounts, drive_info
 from breseqy.engine.queue import Job, JobQueue, group_reads
 from breseqy.engine.runner import BreseqRun, RunConfig
@@ -163,6 +163,7 @@ class QueueRunner(QObject):
         self.keep_awake_fn = lambda: False
         self.save_unmapped_fn = lambda: True
         self.report_done_fn = lambda res: None
+        self.figures_fn = lambda: True
 
     def start(self) -> None:
         self.active = True
@@ -237,7 +238,8 @@ class QueueRunner(QObject):
             self._finish_job()
 
         self._threads.append(start_report(self, job.output_dir, None, lambda *a: None, done, failed,
-                                          interpro=self.interpro_fn(), save_unmapped=self.save_unmapped_fn()))
+                                          interpro=self.interpro_fn(), save_unmapped=self.save_unmapped_fn(),
+                                          figures=self.figures_fn()))
 
     def _finish_job(self) -> None:
         job, self.current, self.run = self.current, None, None
@@ -284,6 +286,7 @@ class QueueTab(QWidget):
         self.runner.compared.connect(self._compared)
         self.runner.keep_awake_fn = lambda: main.keep_awake.isChecked()
         self.runner.save_unmapped_fn = lambda: main.save_unmapped.isChecked()
+        self.runner.figures_fn = lambda: main.prefs.value("report_figures", True, type=bool)
         self.runner.report_done_fn = lambda res: main.prefs.setValue("last_report_run", str(Path(res.out_dir).parent))
 
         self.table = QTableWidget(0, 5)
@@ -520,7 +523,7 @@ class QueueTab(QWidget):
         for j in self._selected()[:1]:
             p = Path(j.report_html) if j.report_html else Path(j.output_dir) / "output" / "index.html"
             if p.exists():
-                QDesktopServices.openUrl(QUrl.fromLocalFile(str(p)))
+                open_path(str(p))
             else:
                 QMessageBox.information(self, "No results yet", f"{j.name} has no results yet.")
 
@@ -534,7 +537,7 @@ class QueueTab(QWidget):
 
     def _compared(self, html: str) -> None:
         self.main._append(f"Comparison ready: {html}")
-        QDesktopServices.openUrl(QUrl.fromLocalFile(html))
+        open_path(html)
 
 
 def _qcolor(hexstr: str):

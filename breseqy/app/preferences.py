@@ -96,11 +96,19 @@ class PreferencesDialog(QDialog):
         self.online.toggled.connect(self._sync)
         self._sync(s.online)
 
+        self.figures = QCheckBox("Save PNG and PDF copies of the report's figures")
+        self.figures.setChecked(prefs.value("report_figures", True, type=bool))
+        self.figures.setToolTip("Turn off if breseqy crashes while making reports on this computer: figures are "
+                                "then SVG only (they look the same in the browser).")
+        rbox = QGroupBox("Reports")
+        QVBoxLayout(rbox).addWidget(self.figures)
+
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
         lay.addWidget(box)
+        lay.addWidget(rbox)
         lay.addWidget(buttons)
 
     def _sync(self, on: bool) -> None:
@@ -117,6 +125,7 @@ class PreferencesDialog(QDialog):
         if email and not EMAIL_RE.match(email):
             QMessageBox.warning(self, "Check the email address", f"“{email}” doesn't look like an email address.")
             return
+        self.prefs.setValue("report_figures", self.figures.isChecked())
         self.prefs.setValue("interpro_online", self.online.isChecked())
         self.prefs.setValue("interpro_email", email)
         self.prefs.setValue("interpro_max_wait_min", self.wait.value())

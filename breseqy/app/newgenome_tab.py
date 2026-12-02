@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from breseqy.app.report_worker import run_in_thread
-from breseqy.app.widgets import FileList, FolderPicker, help_style, is_dark
+from breseqy.app.widgets import FileList, FolderPicker, help_style, is_dark, open_path
 from breseqy.engine.newgenome import (
     CHECK_COVERAGE, ExtraSeq, Plan, build, check_config, check_result, collect, default_output, placed_changes,
     placement_config,
@@ -103,7 +103,7 @@ class NewGenomeTab(QWidget):
         self.build_btn.setToolTip("Apply the ticked changes and save the new GenBank file")
         self.build_btn.clicked.connect(self._build)
         self.show_btn = QPushButton("Show in Finder")
-        self.show_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.built.parent))))
+        self.show_btn.clicked.connect(lambda: open_path(str(self.built.parent)))
         self.show_btn.setEnabled(False)
         self.result = QLabel("")
         self.result.setWordWrap(True)
