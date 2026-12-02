@@ -262,7 +262,14 @@ def build_report(run: str | Path, reference: str | Path | None = None, out_dir: 
         from breseqy.report.export import svg_to_png
         t0 = time.monotonic()
         for i, ev in enumerate(featured, 1):
-            svg_to_png(full_svgs[ev.key], str(figs / f"{ev.key}.png"))
+            try:
+                svg_to_png(full_svgs[ev.key], str(figs / f"{ev.key}.png"))
+            except Exception as exc:        # figures stay as SVG; the report still gets made
+                for e in featured:
+                    e.extra.pop("png", None)
+                notes.append(f"PNG copies of the figures couldn't be made on this computer ({exc}), so figures are "
+                             "SVG only (they look the same in the browser and can be opened in most programs).")
+                break
             ev.extra["png"] = True
             step(f"Drawing figures ({i:,} of {len(featured):,}{_time_left(time.monotonic() - t0, i, len(featured))})",
                  i, len(featured))
@@ -277,7 +284,13 @@ def build_report(run: str | Path, reference: str | Path | None = None, out_dir: 
         from breseqy.report.export import svgs_to_pdf
         step("Writing PDF", 3, 4)
         pdf_path = out / "breseqy_figures.pdf"
-        svgs_to_pdf(exported_svgs, str(pdf_path), title=f"breseqy figures: {files.root.name}")
+        try:
+            svgs_to_pdf(exported_svgs, str(pdf_path), title=f"breseqy figures: {files.root.name}")
+        except Exception as exc:
+            pdf_path.unlink(missing_ok=True)
+            pdf_path = None
+            notes.append(f"The PDF of figures couldn't be made on this computer ({exc}); each figure is still "
+                         "saved as an SVG file.")
 
     _write_tsv(out / "mutations.tsv", all_events + hidden)
     seq_ids = [s for s in gd.seq_ids()] or list(ref.lengths)

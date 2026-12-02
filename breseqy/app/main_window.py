@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 
 from breseqy import __version__
 from breseqy.app.options_form import build_forms
-from breseqy.app.widgets import FileList, FolderPicker, StatusDot
+from breseqy.app.widgets import FileList, FolderPicker, StatusDot, open_path
 from breseqy.engine.genbank_check import check_reference
 from breseqy.engine.inputs import INFO, list_mounts, copy_files, drive_info, preflight, verify_reads
 from breseqy.engine.locate import Engine, EngineNeedsSetup, EngineNotFound, find_engine, install_engine
@@ -635,7 +635,7 @@ class MainWindow(QMainWindow):
 
     def _open_guide(self) -> None:
         guide = Path(__file__).resolve().parent.parent / "docs" / "guide.html"
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(guide)))
+        open_path(str(guide))
 
     def _open_licenses(self) -> None:
         import sys
@@ -646,9 +646,9 @@ class MainWindow(QMainWindow):
                                     "collected when the app is built (packaging/collect_licenses.py).")
             return
         notices = lic / "THIRD_PARTY_NOTICES.md"
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(lic)))
+        open_path(str(lic))
         if notices.exists():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(notices)))
+            open_path(str(notices))
 
     def _about(self) -> None:
         v = self.engine.versions if self.engine else {}
@@ -1056,6 +1056,22 @@ class MainWindow(QMainWindow):
         self._append(f"Saved diagnostics: {path} (no reads, genome or email addresses inside).")
         reveal(path)
 
+    def check_last_crash(self) -> None:
+        """If breseqy stopped while making a report last time, switch to SVG-only figures and say so."""
+        from breseqy.app.report_worker import crashed_reports
+        runs = crashed_reports()
+        if not runs:
+            return
+        self.prefs.setValue("report_figures", False)
+        self._append("breseqy stopped unexpectedly while making a report for: " + ", ".join(runs))
+        QMessageBox.warning(
+            self, "breseqy stopped while making a report",
+            "breseqy closed unexpectedly while making a report last time"
+            f" ({Path(runs[-1]).name}).\n\nTo be safe, reports will now save figures as SVG only (no PNG or PDF "
+            "copies); they look the same in the browser. Make the report again with File › Make Report for an "
+            "Existing breseq Folder.\n\nYou can turn PNG/PDF figures back on in Preferences › Reports. If this "
+            "keeps happening, choose Help › Save Diagnostics and send the zip.")
+
     def _report_qc(self, out: Path) -> None:
         qc = run_qc(out / "output" / "summary.json")
         for line in qc.info:
@@ -1117,7 +1133,8 @@ class MainWindow(QMainWindow):
         self._report_thread = start_report(self, run_dir, reference, progress, self._report_done, self._report_failed,
                                            save_unmapped=self.save_unmapped.isChecked(),
                                            genetic_code=table_number(self._options().get("genetic_code")),
-                                           interpro=load_interpro(self.prefs))
+                                           interpro=load_interpro(self.prefs),
+                                           figures=self.prefs.value("report_figures", True, type=bool))
 
     def _report_done(self, res) -> None:
         self.progress.setRange(0, 1)
@@ -1143,7 +1160,7 @@ class MainWindow(QMainWindow):
 
     def _open_results(self) -> None:
         if self.report_html and Path(self.report_html).exists():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.report_html)))
+            open_path(str(self.report_html))
         else:
             self._open_breseq_page()
 
@@ -1151,7 +1168,7 @@ class MainWindow(QMainWindow):
         if self.results_dir:
             index = self.results_dir / "output" / "index.html"
             if index.exists():
-                QDesktopServices.openUrl(QUrl.fromLocalFile(str(index)))
+                open_path(str(index))
 
     def closeEvent(self, e) -> None:
         qr = self.queue_tab.runner
@@ -1189,8 +1206,11 @@ def run_app(argv: list[str]) -> int:
         engine, err, need = None, "", exc
     except EngineNotFound as exc:
         engine, err = None, str(exc)
+    from breseqy.report.export import install_main_thread_drawing
+    install_main_thread_drawing()             # figures are drawn on this (the GUI) thread, never in the background
     win = MainWindow(engine, err)
     win.show()
+    win.check_last_crash()
     if need is not None:
         win.setup_engine(need)
     return app.exec()

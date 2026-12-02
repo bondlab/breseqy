@@ -1,6 +1,10 @@
 """Build the breseqy report off the UI thread."""
 from __future__ import annotations
 
+import os
+import uuid
+from pathlib import Path
+
 import traceback
 
 from PySide6.QtCore import QObject, Qt, QThread, Signal
@@ -14,8 +18,9 @@ class ReportWorker(QObject):
     failed = Signal(str)
 
     def __init__(self, run_dir: str, reference: str | None = None, interpro=None, save_unmapped: bool = True,
-                 genetic_code: int | None = None):
+                 genetic_code: int | None = None, figures: bool = True):
         super().__init__()
+        self.figures = figures
         self.genetic_code = genetic_code
         self.run_dir = run_dir
         self.reference = reference
@@ -24,7 +29,7 @@ class ReportWorker(QObject):
 
     def run(self) -> None:
         try:
-            res = build_report(self.run_dir, self.reference, interpro=self.interpro,
+            res = build_report(self.run_dir, self.reference, interpro=self.interpro, png=self.figures, pdf=self.figures,
                                save_unmapped=self.save_unmapped, genetic_code=self.genetic_code,
                                progress=lambda m, i, n: self.progress.emit((m, i, n)))
             self.done.emit(res)
@@ -54,10 +59,40 @@ def _wire(parent, worker, on_progress, on_done, on_failed, spread_progress: bool
     return relay
 
 
+def marker_dir() -> Path:
+    """Holds one file per report being made. A file still there when breseqy starts means it crashed while
+    making that report (test settings get their own folder)."""
+    name = os.environ.get("BRESEQY_SETTINGS", "breseqy")
+    return Path.home() / "Library" / "breseqy" / ("reports_in_progress" + ("" if name == "breseqy" else f"-{name}"))
+
+
+def crashed_reports() -> list[str]:
+    """Results folders whose report was being made when breseqy last stopped unexpectedly (and clears them)."""
+    d = marker_dir()
+    out = []
+    for f in sorted(d.glob("*.txt")) if d.is_dir() else []:
+        try:
+            out.append(f.read_text().strip())
+            f.unlink()
+        except OSError:
+            pass
+    return out
+
+
 def start_report(parent, run_dir: str, reference: str | None, on_progress, on_done, on_failed,
-                 interpro=None, save_unmapped: bool = True, genetic_code: int | None = None) -> QThread:
+                 interpro=None, save_unmapped: bool = True, genetic_code: int | None = None,
+                 figures: bool = True) -> QThread:
     thread = QThread(parent)
-    worker = ReportWorker(run_dir, reference, interpro, save_unmapped, genetic_code)
+    worker = ReportWorker(run_dir, reference, interpro, save_unmapped, genetic_code, figures)
+    marker = None
+    try:
+        marker_dir().mkdir(parents=True, exist_ok=True)
+        marker = marker_dir() / f"{uuid.uuid4().hex}.txt"
+        marker.write_text(str(run_dir))
+    except OSError:
+        pass
+    if marker:                                  # removed when the report finishes, whether it worked or not
+        thread.finished.connect(lambda: marker.unlink(missing_ok=True))
     worker.moveToThread(thread)
     thread.started.connect(worker.run)
     thread._relay = _wire(parent, worker, lambda a: on_progress(*a), on_done, on_failed, False)

@@ -430,6 +430,10 @@ copy named <code>NAME_breseqy.gbk</code> (or <code>.fasta</code>) next to the or
   <tr><td>A junction from the last base of a circular replicon back to its first</td><td>Not read as a duplication of the whole replicon: it's just the circle closing.</td></tr>
   <tr><td>Thousands of changes (mixed populations), which made reports slow and huge</td><td>Only the 300 most important figures are drawn into the report and saved as PNG/PDF; the rest are drawn when you click <b>Draw this</b>. Every change keeps its SVG file, card and table row. The progress bar shows the time left.</td></tr>
   <tr><td>Link from breseq's <code>index.html</code></td><td>Added once (replaced, never duplicated, on rebuild) without changing anything else; if breseq's page is missing the report says so.</td></tr>
+  <tr><td>breseqy crashing while drawing report figures (Qt's fonts and PDF writer aren't safe in the background on some Macs)</td><td>Figures are always drawn on the main thread, even when the report is built in the background.</td></tr>
+  <tr><td>PNG or PDF figures can't be made on this computer</td><td>The report is still made, with SVG figures (they look the same in the browser), and a note says why.</td></tr>
+  <tr><td>breseqy closed unexpectedly while making a report</td><td>Noticed at the next start: reports switch to SVG-only figures and a message explains how to remake the report. Turn PNG/PDF figures back on in <b>Preferences › Reports</b>.</td></tr>
+  <tr><td>Opening the report in the browser crashing breseqy</td><td>Reports and files are opened with macOS's own <code>open</code> command, in a separate process.</td></tr>
   <tr><td>Results folder is read-only</td><td>The report is still made; a note says the link couldn't be added.</td></tr>
   <tr><td>InterPro lookups fail, a protein isn't in InterPro yet, or InterProScan jobs are still running</td><td>Noted at the top of the report; results already found are kept and saved on the Mac.</td></tr>
   <tr><td>Email address for InterProScan typed wrongly</td><td>Preferences checks it looks like an email before saving.</td></tr>
