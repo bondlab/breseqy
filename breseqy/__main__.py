@@ -5,6 +5,7 @@
     breseqy --report RUN_DIR ...  build a report (same options as python -m breseqy.report)
     breseqy --compare OUT RUN1 RUN2 ... [-r ref.gbk] [--names a,b]   compare samples
     breseqy --setup-engine        unpack the bundled breseq engine now
+    breseqy --troubleshoot NAME   one troubleshooting test (used by the Troubleshooting tab)
 """
 import sys
 
@@ -48,9 +49,14 @@ def main(argv=None) -> int:
             print("  ", m)
         print(f"SELFTEST {'PASSED' if res.ok else 'FAILED'} in {res.seconds:.0f}s -> {res.out_dir}")
         return 0 if res.ok else 1
+    if argv[:1] == ["--troubleshoot"] and len(argv) > 1:
+        from breseqy.troubleshoot import child_main
+        return child_main(argv[1])
     if argv[:1] in (["-h"], ["--help"]):
         print(__doc__)
         return 0
+    from breseqy.troubleshoot import enable_crash_traceback
+    enable_crash_traceback()          # native crashes leave a Python traceback in ~/Library/Logs/breseqy
     from breseqy.app.main_window import run_app
     return run_app([sys.argv[0], *argv])
 

@@ -254,6 +254,9 @@ class MainWindow(QMainWindow):
         from breseqy.app.newgenome_tab import NewGenomeTab
         self.newgenome_tab = NewGenomeTab(self)
         self.tabs.addTab(self.newgenome_tab, "New genome")
+        from breseqy.app.troubleshoot_tab import TroubleshootTab
+        self.troubleshoot_tab = TroubleshootTab(self)
+        self.tabs.addTab(self.troubleshoot_tab, "Troubleshooting")
         self.tabs.setTabToolTip(self.tabs.count() - 1, "Make a GenBank file of the sequenced strain from a "
                                                        "finished run, and check it")
         split.addWidget(self.tabs)
