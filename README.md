@@ -1,8 +1,27 @@
 # breseqy
 
-A friendly Mac app for running [breseq](https://github.com/barricklab/breseq)
-without the command line, plus (coming soon) a graphical report that shows where
-each mutation falls in its gene and protein.
+breseqy provides a graphical front end to [breseq](https://github.com/barricklab/breseq) and a graphical
+output to look more closely at mutational events. It is a Mac app that runs breseq without the command line.
+
+## Citing
+
+For all breseq code please cite:
+
+- Deatherage DE, Barrick JE (2014) Identification of mutations in laboratory-evolved microbes from
+  next-generation sequencing data using breseq. *Methods Mol. Biol.* 1151:165–188.
+
+For new-junction (structural variant) predictions:
+
+- Barrick JE *et al.* (2014) *BMC Genomics* 15:1039.
+
+For protein domains: InterPro (Blum M *et al.*, *Nucleic Acids Res.*).
+
+## License
+
+breseqy is free software under the GNU General Public License v3.0 or later. It includes breseq (Barrick
+lab), bowtie2, R, Python, Qt and other open-source software, each under its own license.
+
+## Development notes
 
 See [PROJECT_PROMPT.md](PROJECT_PROMPT.md) for the full spec and milestones.
 
