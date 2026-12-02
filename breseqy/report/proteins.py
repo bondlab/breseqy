@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from breseqy.report.effects import Event, GeneHit, describe
+from breseqy.report.hemes import find_hemes, heme_effect
 from breseqy.report.interpro import InterProClient, ProteinAnnotation, ProteinFeature
 from breseqy.report.reference import Reference
 
@@ -174,7 +175,9 @@ def annotate_events(events: list[Event], ref: Reference, settings: InterProSetti
         h.domains = merged_features(ann, ref.protein_notes_for(h.feature))
         h.families = ann.families if ann else []
         h.domain_status = ann.status if ann else "offline"
-        h.domain_note = domain_effect(h, h.domains)
+        protein = ref.protein(h.feature)
+        h.hemes = find_hemes(protein) if protein else None
+        h.domain_note = " ".join(x for x in (domain_effect(h, h.domains), heme_effect(h.protein, h.hemes)) if x)
         summary["statuses"][h.domain_status] = summary["statuses"].get(h.domain_status, 0) + 1
     for e in events:
         if any(getattr(h, "domain_note", "") for h in e.genes):

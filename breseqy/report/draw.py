@@ -420,6 +420,9 @@ def draw_protein(svg: Svg, h: GeneHit, ref: Reference, y: float) -> float:
     elif h.domain_status in ("error", "pending"):
         svg.text(X1, by + bh + 26, "protein features: InterPro " + ("still running" if h.domain_status == "pending"
                  else "lookup failed"), 9, anchor="end", fill=MUTED, italic=True)
+    hemes = h.hemes if h.hemes is not None and h.hemes.motifs else None
+    if hemes:
+        ay = _heme_track(svg, h, x, ref_len, ay + 6)
     # axis
     step = nice_step(axis_len, 8)
     t = step
@@ -428,11 +431,15 @@ def draw_protein(svg: Svg, h: GeneHit, ref: Reference, y: float) -> float:
         svg.text(x(t), ay + 13, f"{t:,.0f}", 9, anchor="middle", fill=MUTED)
         t += step
     svg.text(x(1), ay + 13, "1", 9, anchor="middle", fill=MUTED)
-    if h.domains:
-        srcs = sorted({f.source for f in h.domains})
-        fam = f"Family: {h.families[0]}. " if h.families else ""
-        svg.text(X0, ay + 28, f"{fam}Protein features from {', '.join(srcs)}. Hover for details.", 9,
-                 fill="#9a9a9a")
+    if h.domains or hemes:
+        bits = []
+        if h.families:
+            bits.append(f"Family: {h.families[0]}.")
+        if h.domains:
+            bits.append(f"Protein features from {', '.join(sorted({f.source for f in h.domains}))}.")
+        if hemes:
+            bits.append("Heme motifs found by breseqy (solid = CXXCH, dashed = other spacings).")
+        svg.text(X0, ay + 28, " ".join(bits) + " Hover for details.", 9, fill="#9a9a9a")
         return ay + 34
     return ay + 22
 
@@ -483,14 +490,20 @@ def _domain_track(svg: Svg, h: GeneHit, x, ref_len: int, ty: float) -> float:
         elif f.kind == "coil":
             svg.line(xa, ty + th + 3, xb, ty + th + 3, stroke="#8e44ad", sw=2)
             svg.rect(xa, ty + th, xb - xa, 6, fill="#ffffff", opacity=0.01, title=tip)
-    # fade what the mutation removes
     pc = h.protein
+    _fade_lost(svg, pc, x, ref_len, ty, th)
+    if pc.aa_start and pc.kind in ("missense", "synonymous", "inframe_insertion"):
+        xm = x(pc.aa_start)
+        svg.line(xm, ty - 6, xm, ty + th + 2, stroke=RED if pc.kind != "synonymous" else MUTED, sw=1, dash="2,2")
+    return ty + th + 10
+
+
+def _fade_lost(svg: Svg, pc, x, ref_len: int, ty: float, th: float) -> None:
+    """Pale veil over the part of a feature track that the mutation removes."""
     lost_from = None
     if pc.kind in ("deleted", "start_lost"):
         lost_from = 1
-    elif pc.kind == "nonsense":
-        lost_from = (pc.new_len or 0) + 1
-    elif pc.kind == "interrupted":
+    elif pc.kind in ("nonsense", "interrupted"):
         lost_from = (pc.new_len or 0) + 1
     elif pc.kind in ("frameshift", "partial_deletion"):
         lost_from = pc.aa_start or 1
@@ -499,6 +512,41 @@ def _domain_track(svg: Svg, h: GeneHit, x, ref_len: int, ty: float) -> float:
     if pc.kind == "inframe_deletion" and pc.aa_start:
         svg.rect(x(pc.aa_start), ty - 3, x((pc.aa_end or pc.aa_start) + 1) - x(pc.aa_start), th + 12,
                  fill="#ffffff", opacity=0.72)
+
+
+HEME_COLOR = "#a8432a"
+HEME_FILL = "#f7e2da"
+
+
+def _heme_track(svg: Svg, h: GeneHit, x, ref_len: int, ty: float) -> float:
+    """Multiheme domains as boxes, with a tick at every heme-binding motif."""
+    scan, pc = h.hemes, h.protein
+    th = 12
+    svg.line(x(1), ty + th / 2, x(ref_len + 1), ty + th / 2, stroke="#e0d0ca", sw=1)
+    n = len(scan.motifs)
+    for c in scan.clusters:
+        if not c.multiheme:
+            continue
+        xa, xb = x(c.start), x(c.end + 1)
+        kinds = sorted({m.kind for m in c.motifs} - {"CXXCH"})
+        tip = (f"multiheme cytochrome domain: {len(c.motifs)} heme-binding motifs\nresidues {c.start}–{c.end}"
+               + (f"\nincludes {', '.join(kinds)}" if kinds else "") + "\nfound by breseqy (hemehunter rules)")
+        svg.rect(xa, ty, max(xb - xa, 3), th, fill=HEME_FILL, stroke=HEME_COLOR, sw=0.8, rx=3, title=tip)
+        lab = f"multiheme ({len(c.motifs)} hemes)"
+        if text_w(lab, 8.5) < xb - xa - 6:
+            svg.text((xa + xb) / 2, ty + 9, lab, 8.5, anchor="middle", fill=HEME_COLOR, weight="bold", title=tip)
+        elif xb + 4 + text_w(lab, 8.5) < x(ref_len + 1):
+            svg.text(xb + 4, ty + 9, lab, 8.5, fill=HEME_COLOR, weight="bold", title=tip)
+    for m in scan.motifs:
+        xm = (x(m.start) + x(m.end + 1)) / 2
+        tip = (f"heme motif {scan.number(m)} of {n}: {m.kind}\n{m.seq}, residues {m.start}–{m.end}"
+               + ("" if scan.multiheme else "\npossible heme-binding site (not part of a multiheme domain)"))
+        svg.line(xm, ty - 3, xm, ty + th + 3, stroke=HEME_COLOR, sw=1.4, dash=None if m.canonical else "2,1.5")
+        svg.rect(xm - 3, ty - 3, 6, th + 6, fill="#ffffff", opacity=0.01, title=tip)
+    if not scan.multiheme:
+        lab = f"{n} heme motif{'s' if n != 1 else ''}"
+        svg.text(x(ref_len + 1), ty + 9, lab, 8.5, anchor="end", fill=MUTED)
+    _fade_lost(svg, pc, x, ref_len, ty, th)
     if pc.aa_start and pc.kind in ("missense", "synonymous", "inframe_insertion"):
         xm = x(pc.aa_start)
         svg.line(xm, ty - 6, xm, ty + th + 2, stroke=RED if pc.kind != "synonymous" else MUTED, sw=1, dash="2,2")

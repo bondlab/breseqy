@@ -48,6 +48,7 @@ class GeneHit:
     families: list = field(default_factory=list)
     domain_status: str = ""
     domain_note: str = ""
+    hemes: object = None      # hemes.HemeScan for the reference protein
 
 
 @dataclass
