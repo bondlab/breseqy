@@ -254,8 +254,22 @@ a tick for each motif (solid = CXXCH, dashed = other spacings) and a box over ea
       groups files into samples (R1 with R2, several lanes together); check the names.</li>
   <li>Choose where to save results (one folder per sample) and click <b>Add to queue</b>, then <b>Start queue</b>.</li>
 </ol>
-<p>Samples run one after another, each with its own report. You can pause after the current sample, cancel,
-reorder, or run a failed sample again. The queue is saved: if you quit, it carries on next time you start it.</p>
+<p>Each sample gets its own report. You can pause, cancel, reorder, or run a failed sample again. The queue is
+saved: if you quit, it carries on next time you start it.</p>
+<h3>One at a time, or overlapping</h3>
+<p>The <b>How to run the samples</b> switch on the Queue tab chooses how the samples share your computer:</p>
+<ul>
+  <li><b>One at a time</b>: each sample uses all the processors set on the New run tab, and the next one starts
+      when its report is made. Simplest, and uses the least memory.</li>
+  <li><b>Overlap samples (faster for batches)</b>: breseq only needs many processors while it aligns the reads
+      (the first minute or two of a sample); the rest of the run uses one processor. So the next sample starts
+      as soon as no sample is aligning, with the processors the others leave free (2, plus one for each
+      running sample, are kept free). Up to the number you choose run together (suggested from your processors
+      and memory; each run needs about 3 GB). On a 12-processor Mac a batch of 8 samples finishes roughly 2–4
+      times sooner. <b>Start no more samples</b> lets the running ones finish; to stop just one, select it and
+      click <b>Cancel running</b>. Reports are still made one at a time, and each sample's lines in the log
+      start with its name.</li>
+</ul>
 
 <h2 id="compare">8. After the run: comparing samples and making a new genome</h2>
 <h3>Comparing samples</h3>
@@ -411,6 +425,8 @@ copy named <code>NAME_breseqy.gbk</code> (or <code>.fasta</code>) next to the or
 <table>
   <tr><th>Problem</th><th>What breseqy does</th></tr>
   <tr><td>Protein-domain search (InterPro) not reachable</td><td>Tests InterPro with a known protein before each run and queue start: green/red/grey dot; on failure offers Configure Again, Run Without Domains or Cancel.</td></tr>
+  <tr><td>A batch taking hours because each sample uses one processor for most of its run</td><td><b>Overlap samples</b> on the Queue tab starts the next sample when no sample is still aligning reads (breseq's own <code>alignment.done</code> file, or its next step starting), with fewer processors, up to a limit set from your processors and memory.</td></tr>
+  <tr><td>Two samples finishing at the same moment</td><td>Their reports are made one after the other, never at the same time.</td></tr>
   <tr><td>Mac going to sleep during a long run</td><td><b>Keep this Mac awake</b> (on by default) holds off sleep until breseq exits, even if breseqy crashes.</td></tr>
   <tr><td>Cancelling</td><td>Stops breseq and everything it started (bowtie2, R); running again in the same folder resumes.</td></tr>
   <tr><td>breseqy quits or crashes while the queue is running</td><td>Samples that were running go back to Waiting next launch.</td></tr>

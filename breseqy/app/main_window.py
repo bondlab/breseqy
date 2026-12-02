@@ -1177,15 +1177,12 @@ class MainWindow(QMainWindow):
         qr = self.queue_tab.runner
         if qr.is_running():
             ans = QMessageBox.question(self, "The queue is running",
-                                       "Stop the current sample and quit? It will resume next time you start "
+                                       "Stop the running sample(s) and quit? They resume next time you start "
                                        "the queue.")
             if ans != QMessageBox.Yes:
                 e.ignore()
                 return
-            if qr.run:
-                qr.run.cancel()
-                qr.run.proc.waitForFinished(8000)
-            self.queue_tab.queue.update(qr.current, status="queued", message="stopped when breseqy quit")
+            qr.stop_for_quit()
         if self.run and self.run.is_running():
             ans = QMessageBox.question(self, "breseq is still running",
                                        "Stop breseq and quit?")

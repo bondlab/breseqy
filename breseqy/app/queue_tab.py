@@ -3,19 +3,21 @@ from __future__ import annotations
 
 import copy
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
-    QWidget,
+    QGroupBox, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton, QSpinBox, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from breseqy.app.report_worker import run_in_thread, start_report
 from breseqy.app.widgets import FolderPicker, is_dark, open_path
 from breseqy.engine.inputs import list_mounts, drive_info
+from breseqy.engine import scheduler
 from breseqy.engine.queue import Job, JobQueue, group_reads
 from breseqy.engine.runner import BreseqRun, RunConfig
 from breseqy.report.qc import run_qc
@@ -144,11 +146,28 @@ class BatchDialog(QDialog):
         self.accept()
 
 
+@dataclass
+class Slot:
+    """A sample whose breseq is running."""
+    job: Job
+    run: BreseqRun
+    threads: int
+    aligning: bool = True          # still in breseq's multi-processor read alignment
+    stage: str = ""
+    idx: int = 0
+    total: int = 0
+
+
 class QueueRunner(QObject):
-    """Runs queued jobs one at a time: breseq, then the report; compares finished batches."""
+    """Runs queued jobs: breseq, then the report; compares finished batches.
+
+    One at a time (default), or overlapping: the next sample starts as soon as no running sample is
+    still aligning its reads, with the processors the others leave free (engine/scheduler.py).
+    Reports are always made one after another."""
     changed = Signal()
     log = Signal(str)
     stage = Signal(str, int, int)
+    multi_stage = Signal(str, int, int)   # text, progress value, progress total (several samples running)
     idle = Signal()
     compared = Signal(str)        # path of a comparison report
 
@@ -157,92 +176,189 @@ class QueueRunner(QObject):
         self.queue = queue
         self.engine_fn, self.interpro_fn, self.busy_fn = engine_fn, interpro_fn, busy_fn
         self.active = False
-        self.current: Job | None = None
-        self.run: BreseqRun | None = None
+        self.slots: dict[str, Slot] = {}
+        self._reports_waiting: list[Job] = []
+        self._reporting: Job | None = None
         self._threads = []
+        self._waiting_logged = False
+        self.machine = scheduler.machine()
+        self.overlap_fn = lambda: False
+        self.max_jobs_fn = lambda: scheduler.suggested_max(self.machine)
         self.keep_awake_fn = lambda: False
         self.save_unmapped_fn = lambda: True
         self.report_done_fn = lambda res: None
         self.figures_fn = lambda: True
+        self._poll = QTimer(self)
+        self._poll.setInterval(2000)
+        self._poll.timeout.connect(self._check_alignment)
 
+    # ---- state
+    def is_running(self) -> bool:
+        return bool(self.slots or self._reporting or self._reports_waiting)
+
+    def running_jobs(self) -> list[Job]:
+        return [s.job for s in self.slots.values()]
+
+    @property
+    def current(self) -> Job | None:
+        return next(iter(self.slots.values())).job if self.slots else None
+
+    # ---- control
     def start(self) -> None:
         self.active = True
+        self._waiting_logged = False
         self._next()
 
     def pause(self) -> None:
         self.active = False
         self.changed.emit()
 
+    def cancel(self, job_ids: list[str] | None = None) -> None:
+        """Stop the given running samples (all running samples if none are given)."""
+        for jid, slot in list(self.slots.items()):
+            if (job_ids is None or jid in job_ids) and slot.run.is_running():
+                slot.run.cancel()
+
     def cancel_current(self) -> None:
-        if self.run and self.run.is_running():
-            self.run.cancel()
+        self.cancel()
 
-    def is_running(self) -> bool:
-        return self.current is not None
+    def stop_for_quit(self) -> None:
+        for slot in list(self.slots.values()):
+            slot.run.cancel()
+            slot.run.proc.waitForFinished(8000)
+            self.queue.update(slot.job, status="queued", message="stopped when breseqy quit")
 
+    # ---- starting samples
     def _next(self) -> None:
-        if not self.active or self.current is not None:
+        if not self.active:
             return
         if self.busy_fn():
-            self.log.emit("Queue is waiting for the current single run to finish.")
+            if not self._waiting_logged:
+                self.log.emit("Queue is waiting for the current single run to finish.")
+                self._waiting_logged = True
             return
         job = self.queue.next_queued()
         if job is None:
-            self.active = False
-            self.changed.emit()
-            self.idle.emit()
+            if not self.is_running():
+                self.active = False
+                self._poll.stop()
+                self.changed.emit()
+                self.idle.emit()
             return
+        overlap = self.overlap_fn()
+        wanted = job.run_config.threads
+        if not overlap:
+            if self.is_running():
+                return
+            threads = wanted
+        else:
+            threads = scheduler.threads_for_next([s.aligning for s in self.slots.values()], self.machine.cores,
+                                                 wanted, self.max_jobs_fn())
+            if threads is None:
+                return
         engine = self.engine_fn()
         if engine is None:
             self.active = False
             self.log.emit("breseq isn't set up yet; the queue will wait.")
             return
-        self.current = job
-        self.queue.update(job, status="running", started=time.strftime("%Y-%m-%d %H:%M"), message="")
-        self.changed.emit()
-        self.log.emit(f"=== Queue: starting {job.name} ===")
-        self.run = BreseqRun(engine, job.run_config, self)
-        self.run.keep_awake = self.keep_awake_fn()
-        self.run.output.connect(self.log)
-        self.run.stage_changed.connect(lambda n, i, t: self.stage.emit(f"{job.name}: {n}", i, t))
-        self.run.finished.connect(self._breseq_done)
-        self.run.start()
+        self._launch(job, engine, threads)
 
-    def _breseq_done(self, code: int, status: str) -> None:
-        job = self.current
+    def _launch(self, job: Job, engine, threads: int) -> None:
+        cfg = job.run_config
+        cfg.threads = threads
+        others = [s.job.name for s in self.slots.values()]
+        self.queue.update(job, status="running", started=time.strftime("%Y-%m-%d %H:%M"),
+                          message=f"{threads} processors" + (", overlapping" if others else ""))
+        run = BreseqRun(engine, cfg, self)
+        run.keep_awake = self.keep_awake_fn()
+        slot = Slot(job, run, threads, aligning=not scheduler.alignment_finished(job.output_dir))
+        self.slots[job.id] = slot
+        run.output.connect(lambda line, name=job.name: self.log.emit(
+            f"[{name}] {line}" if self.overlap_fn() else line))
+        run.stage_changed.connect(lambda n, i, t, s=slot: self._on_stage(s, n, i, t))
+        run.finished.connect(lambda code, status, s=slot: self._breseq_done(s, code, status))
+        self.log.emit(f"=== Queue: starting {job.name} with {threads} processor{'s' if threads != 1 else ''}"
+                      + (f", alongside {', '.join(others)}" if others else "") + " ===")
+        self.changed.emit()
+        run.start()
+        if self.overlap_fn():
+            self._poll.start()
+
+    def _check_alignment(self) -> None:
+        """Every 2 s: has a sample finished aligning? (breseq writes 02_reference_alignment/alignment.done)."""
+        flipped = False
+        for s in self.slots.values():
+            if s.aligning and scheduler.alignment_finished(s.job.output_dir):
+                s.aligning, flipped = False, True
+        if flipped:
+            self._next()
+        if not self.slots and not self.active:
+            self._poll.stop()
+
+    def _on_stage(self, slot: Slot, name: str, idx: int, total: int) -> None:
+        slot.stage, slot.idx, slot.total = name, idx, total
+        if slot.aligning and (name == scheduler.AFTER_ALIGNMENT_STAGE or idx > 3):
+            slot.aligning = False
+            self._next()
+        slots = list(self.slots.values())
+        if len(slots) <= 1:
+            self.stage.emit(f"{slot.job.name}: {name}", idx, total)
+            return
+        text = f"{len(slots)} samples running: " + " · ".join(f"{s.job.name} step {s.idx} of {s.total}"
+                                                             for s in slots)
+        self.multi_stage.emit(text, sum(max(s.idx - 1, 0) for s in slots), sum(s.total or 1 for s in slots))
+
+    # ---- finishing samples
+    def _breseq_done(self, slot: Slot, code: int, status: str) -> None:
+        job = slot.job
+        self.slots.pop(job.id, None)
         if status != "ok":
             self.queue.update(job, status="failed" if status == "failed" else "cancelled", exit_code=code,
                               finished=time.strftime("%Y-%m-%d %H:%M"),
-                              message=(self.run.explanation.short if self.run and self.run.explanation
+                              message=(slot.run.explanation.short if slot.run.explanation
                                        else "breseq stopped; see the log") if status == "failed" else "")
             if status == "cancelled":
                 self.active = False
-            self._finish_job()
+            self._finish_job(job)
             return
         qc = run_qc(Path(job.output_dir) / "output" / "summary.json")
         for line in qc.info + [f"WARNING ({job.name}): {w}" for w in qc.warnings]:
             self.log.emit(line)
         self.queue.update(job, status="reporting", exit_code=code,
                           message="check: " + qc.warnings[0].split(".")[0] if qc.warnings else "")
+        self._reports_waiting.append(job)
         self.changed.emit()
+        self._make_reports()
+        self._next()                     # its processors are free for the next sample (overlap mode)
+
+    def _make_reports(self) -> None:
+        """One report at a time, even when samples finish together."""
+        if self._reporting or not self._reports_waiting:
+            return
+        job = self._reports_waiting.pop(0)
+        self._reporting = job
 
         def done(res):
             self.queue.update(job, status="done", report_html=str(res.html), finished=time.strftime("%Y-%m-%d %H:%M"))
             self.report_done_fn(res)
-            self._finish_job()
+            self._report_finished(job)
 
         def failed(msg):
             self.log.emit(msg)
             self.queue.update(job, status="done", finished=time.strftime("%Y-%m-%d %H:%M"),
                               message="breseq finished but the breseqy report failed")
-            self._finish_job()
+            self._report_finished(job)
 
         self._threads.append(start_report(self, job.output_dir, None, lambda *a: None, done, failed,
                                           interpro=self.interpro_fn(), save_unmapped=self.save_unmapped_fn(),
                                           figures=self.figures_fn()))
 
-    def _finish_job(self) -> None:
-        job, self.current, self.run = self.current, None, None
+    def _report_finished(self, job: Job) -> None:
+        self._reporting = None
+        self._make_reports()
+        self._finish_job(job)
+
+    def _finish_job(self, job: Job) -> None:
         self.changed.emit()
         if job and job.batch and job.compare:
             self._maybe_compare(job.batch)
@@ -282,6 +398,7 @@ class QueueTab(QWidget):
         self.runner.changed.connect(self.refresh)
         self.runner.log.connect(main._append)
         self.runner.stage.connect(main._on_stage)
+        self.runner.multi_stage.connect(self._multi_stage)
         self.runner.idle.connect(lambda: main.stage.setText("Queue finished."))
         self.runner.compared.connect(self._compared)
         self.runner.keep_awake_fn = lambda: main.keep_awake.isChecked()
@@ -303,17 +420,17 @@ class QueueTab(QWidget):
             b.setToolTip(tip)
             return b
 
-        self.start_btn = btn("Start queue", self._start, "Run waiting samples one after another")
+        self.start_btn = btn("Start queue", self._start, "Run the waiting samples")
         self.pause_btn = btn("Pause after this sample", self.runner.pause,
-                             "Let the sample that's running finish, then stop. Waiting samples stay in the "
-                             "queue; press Start queue to continue")
+                             "Start no more samples: those running now finish, then the queue stops. Waiting "
+                             "samples stay in the queue; press Start queue to continue")
         top = QHBoxLayout()
         for b in (btn("Add batch of samples…", self._add_batch, "Many samples, same reference and options"),
                   btn("Add the New run setup", self._add_current, "Queue what's filled in on the New run tab"),
                   self.start_btn, self.pause_btn,
-                  btn("Cancel current", self.runner.cancel_current,
-                      "Stop the sample that's running now and mark it Cancelled. The queue moves on to "
-                      "the next waiting sample")):
+                  btn("Cancel running", self._cancel_running,
+                      "Stop the selected running sample (or, if none is selected, every running sample) and "
+                      "mark it Cancelled. The queue then pauses; press Start queue to go on")):
             top.addWidget(b)
         top.addStretch()
         bottom = QHBoxLayout()
@@ -334,10 +451,85 @@ class QueueTab(QWidget):
         self.summary = QLabel()
         lay = QVBoxLayout(self)
         lay.addLayout(top)
+        lay.addWidget(self._mode_box())
         lay.addWidget(self.table, 1)
         lay.addLayout(bottom)
         lay.addWidget(self.summary)
         self.refresh()
+
+    def _mode_box(self) -> QGroupBox:
+        """The prominent one-at-a-time / overlap switch."""
+        prefs = self.main.prefs
+        m = self.runner.machine
+        box = QGroupBox("How to run the samples")
+        box.setStyleSheet("QGroupBox { font-weight: bold; }")
+        self.one_at_a_time = QRadioButton("One at a time")
+        self.one_at_a_time.setToolTip("Each sample runs on its own with all the processors chosen on the New run "
+                                      "tab. Simplest, and uses the least memory.")
+        self.overlap = QRadioButton("Overlap samples (faster for batches)")
+        self.overlap.setToolTip(
+            "breseq only uses many processors while it aligns reads (the first minute or two of each sample); "
+            "the rest of a run uses one processor. With this on, the next sample starts as soon as no sample "
+            "is aligning, using the processors the others leave free. Several samples then run at once.")
+        overlap_on = prefs.value("queue_overlap", False, type=bool)
+        (self.overlap if overlap_on else self.one_at_a_time).setChecked(True)
+        self.max_jobs = QSpinBox()
+        self.max_jobs.setRange(2, max(2, m.cores // 2))
+        self.max_jobs.setValue(min(prefs.value("queue_max_jobs", max(2, scheduler.suggested_max(m)), type=int),
+                                   self.max_jobs.maximum()))
+        self.max_jobs.setSuffix(" samples at once")
+        self.max_jobs.setToolTip(f"Most samples to run at the same time. Suggested for this computer "
+                                 f"({m.describe()}): {max(2, scheduler.suggested_max(m))}. Each bacterial "
+                                 f"breseq run needs about {scheduler.GB_PER_RUN:.0f} GB of memory.")
+        self.mode_note = QLabel()
+        self.mode_note.setWordWrap(True)
+        self.mode_note.setStyleSheet("font-weight: normal; color: gray;")
+
+        def changed():
+            on = self.overlap.isChecked()
+            prefs.setValue("queue_overlap", on)
+            prefs.setValue("queue_max_jobs", self.max_jobs.value())
+            self.max_jobs.setEnabled(on)
+            self.pause_btn.setText("Start no more samples" if on else "Pause after this sample")
+            self.mode_note.setText(
+                f"Up to {self.max_jobs.value()} samples run together. A new one starts when no sample is "
+                f"aligning reads, with fewer processors ({scheduler.RESERVE} + one per running sample are kept "
+                f"free). This computer: {m.describe()}." if on else
+                "Each sample uses all its processors, and the next starts when its report is made.")
+            self.refresh()
+
+        self.overlap.toggled.connect(changed)
+        self.max_jobs.valueChanged.connect(changed)
+        self.runner.overlap_fn = lambda: self.overlap.isChecked()
+        self.runner.max_jobs_fn = lambda: self.max_jobs.value()
+        row = QHBoxLayout()
+        row.addWidget(self.one_at_a_time)
+        row.addSpacing(24)
+        row.addWidget(self.overlap)
+        row.addWidget(self.max_jobs)
+        row.addStretch()
+        lay = QVBoxLayout(box)
+        lay.addLayout(row)
+        lay.addWidget(self.mode_note)
+        QTimer.singleShot(0, changed)
+        return box
+
+    def _multi_stage(self, text: str, value: int, total: int) -> None:
+        self.main.progress.setRange(0, total)
+        self.main.progress.setValue(value)
+        self.main.stage.setText(text)
+
+    def _cancel_running(self) -> None:
+        running = self.runner.running_jobs()
+        if not running:
+            return
+        chosen = [j.id for j in self._selected() if j.id in self.runner.slots]
+        if not chosen and len(running) > 1 and QMessageBox.question(
+                self, "Stop every running sample?",
+                f"{len(running)} samples are running ({', '.join(j.name for j in running)}). Stop all of them? "
+                "(To stop just one, select it first.)") != QMessageBox.Yes:
+            return
+        self.runner.cancel(chosen or None)
 
     # ---- helpers
     def _selected(self) -> list[Job]:
@@ -361,7 +553,9 @@ class QueueTab(QWidget):
                 self.table.setItem(r, c, it)
         self.table.resizeColumnsToContents()
         n = {s: sum(1 for j in jobs if j.status == s) for s in ("queued", "done", "failed")}
-        state = "running" if self.runner.is_running() else ("will continue" if self.runner.active else "stopped")
+        n_run = len(self.runner.slots)
+        state = (f"running ({n_run} samples at once)" if n_run > 1 else "running") if self.runner.is_running() \
+            else ("will continue" if self.runner.active else "stopped")
         self.summary.setText(f"{len(jobs)} samples: {n['queued']} waiting, {n['done']} done, {n['failed']} failed · "
                              f"queue {state}.")
         self.start_btn.setEnabled(not self.runner.active and n["queued"] > 0)
